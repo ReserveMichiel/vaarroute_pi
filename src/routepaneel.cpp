@@ -49,7 +49,8 @@ ItemData* Data(wxTreeCtrl* boom, wxTreeItemId item) {
   return item.IsOk() ? dynamic_cast<ItemData*>(boom->GetItemData(item)) : nullptr;
 }
 
-enum { ID_ROUTE = wxID_HIGHEST + 300, ID_FILTER, ID_LAAD, ID_NAAR_ROUTE, ID_GEP, ID_ACT, ID_BOOM };
+enum { ID_ROUTE = wxID_HIGHEST + 300, ID_FILTER, ID_LAAD, ID_NAAR_ROUTE, ID_GEP, ID_ACT, ID_BOOM,
+       ID_BIJWERKEN };
 
 const char* MAANDEN[12] = {"januari", "februari", "maart",     "april",   "mei",      "juni",
                            "juli",    "augustus", "september", "oktober", "november", "december"};
@@ -129,6 +130,16 @@ RoutePaneel::RoutePaneel(wxWindow* ouder, VaarroutePi* plugin)
   knoppen->Add(new wxButton(this, ID_NAAR_ROUTE, "Exporteer als GPX"), 1, wxLEFT, 4);
   hoofd->Add(knoppen, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 8);
 
+  auto* status = new wxBoxSizer(wxHORIZONTAL);
+  m_gegevens_status = new wxStaticText(this, wxID_ANY, "", wxDefaultPosition, wxDefaultSize,
+                                       wxST_ELLIPSIZE_END);
+  m_gegevens_status->SetForegroundColour(wxSystemSettings::GetColour(wxSYS_COLOUR_GRAYTEXT));
+  status->Add(m_gegevens_status, 1, wxALIGN_CENTER_VERTICAL | wxRIGHT, 6);
+  m_bijwerken = new wxButton(this, ID_BIJWERKEN, "Bijwerken", wxDefaultPosition, wxDefaultSize,
+                             wxBU_EXACTFIT);
+  status->Add(m_bijwerken, 0, wxALIGN_CENTER_VERTICAL);
+  hoofd->Add(status, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 8);
+
   auto* bron = new wxStaticText(
       this, wxID_ANY, U("Hulpmiddel, geen navigatiemiddel · Gegevens: Rijkswaterstaat (CC0)"));
   bron->SetForegroundColour(wxSystemSettings::GetColour(wxSYS_COLOUR_GRAYTEXT));
@@ -143,6 +154,7 @@ RoutePaneel::RoutePaneel(wxWindow* ouder, VaarroutePi* plugin)
   Bind(wxEVT_CHECKBOX, &RoutePaneel::OnFilter, this, ID_FILTER);
   Bind(wxEVT_BUTTON, &RoutePaneel::OnLaad, this, ID_LAAD);
   Bind(wxEVT_BUTTON, &RoutePaneel::OnNaarRoute, this, ID_NAAR_ROUTE);
+  Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { m_plugin->GegevensBijwerken(); }, ID_BIJWERKEN);
   m_timer.SetOwner(this);
   Bind(wxEVT_TIMER, &RoutePaneel::OnTimer, this);
   Bind(wxEVT_SIZE, &RoutePaneel::OnGrootte, this);
@@ -606,6 +618,13 @@ void RoutePaneel::OnLaad(wxCommandEvent&) {
   wxFileDialog dlg(this, "Reis laden", "", "", "Reisbestanden (*.json)|*.json",
                    wxFD_OPEN | wxFD_FILE_MUST_EXIST);
   if (dlg.ShowModal() == wxID_OK) m_plugin->LaadReis(dlg.GetPath(), true);
+}
+
+void RoutePaneel::ZetGegevensStatus(const wxString& tekst, bool bezig) {
+  m_gegevens_status->SetLabel(tekst);
+  m_gegevens_status->SetToolTip(tekst);
+  m_bijwerken->Enable(!bezig);
+  Layout();
 }
 
 void RoutePaneel::OnNaarRoute(wxCommandEvent&) { m_plugin->ExporteerGPX(m_route); }

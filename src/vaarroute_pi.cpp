@@ -10,6 +10,7 @@
 #include <wx/ffile.h>
 #include <wx/filename.h>
 
+#include "gegevens.h"
 #include "icoon.h"
 #include "pidc.h"
 #include "routepaneel.h"
@@ -95,11 +96,39 @@ int VaarroutePi::Init() {
     pad = map + wxFileName::GetPathSeparator() + "voorbeeldreis.json";
   LaadReis(pad, false);
 
+  // vaarweggegevens: kort na het starten controleren (hooguit 1x per dag)
+  wxString prive = *GetpPrivateApplicationDataLocation();
+  wxFileName dm(prive, "");
+  dm.AppendDir("plugins");
+  dm.AppendDir("vaarroute_pi");
+  dm.AppendDir("fis");
+  m_gegevens = new Gegevens(dm.GetPath());
+  m_gegevens->melding = [this](const wxString& tekst, bool klaar, bool) {
+    if (m_paneel) m_paneel->ZetGegevensStatus(tekst, !klaar);
+  };
+  if (m_paneel) {
+    wxDateTime t = m_gegevens->LaatsteControle();
+    m_paneel->ZetGegevensStatus(t.IsValid() ? U("Vaarweggegevens aanwezig")
+                                            : U("Nog geen vaarweggegevens"),
+                                false);
+  }
+  m_start_timer.SetOwner(this);
+  Bind(wxEVT_TIMER, [this](wxTimerEvent&) {
+    if (m_gegevens) m_gegevens->Controleer(false);
+  }, m_start_timer.GetId());
+  m_start_timer.StartOnce(15000);
+
   return WANTS_OVERLAY_CALLBACK | WANTS_OPENGL_OVERLAY_CALLBACK | INSTALLS_TOOLBAR_TOOL |
          WANTS_NMEA_EVENTS | USES_AUI_MANAGER | WANTS_CONFIG | WANTS_MOUSE_EVENTS;
 }
 
 bool VaarroutePi::DeInit() {
+  m_start_timer.Stop();
+  if (m_gegevens) {
+    m_gegevens->melding = nullptr;
+    delete m_gegevens;
+    m_gegevens = nullptr;
+  }
   wxAuiManager* aui = GetFrameAuiManager();
   if (m_paneel) {
     if (aui) {
@@ -168,6 +197,10 @@ void VaarroutePi::SpringNaar(double lat, double lon, int object_index) {
   if (m_schaal > 0)
     JumpToPosition(lat, lon, m_schaal);
   Herteken();
+}
+
+void VaarroutePi::GegevensBijwerken() {
+  if (m_gegevens) m_gegevens->Controleer(true);
 }
 
 bool VaarroutePi::PaneelZichtbaar() const {

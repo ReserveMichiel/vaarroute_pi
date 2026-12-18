@@ -36,6 +36,8 @@ public:
   double PositieKm() const { return m_km; }
   /// Selecteer een object in de lijst (na een klik op de kaart), zonder openklappen.
   void SelecteerObject(int index);
+  /// Statusregel van de vaarweggegevens; bezig=true toont een lopende actie.
+  void ZetGegevensStatus(const wxString& tekst, bool bezig);
 
 private:
   enum Soort { KOP_AFSTAND, KOP_EERST, KOP_GEPASSEERD, DETAIL, SECTOR_NU, SECTOR_STRAKS,
@@ -93,6 +95,8 @@ private:
   wxTreeCtrl* m_act;
   wxTreeCtrl* m_boom;
   wxImageList* m_iconen;
+  wxStaticText* m_gegevens_status;
+  wxButton* m_bijwerken;
 
   // wat de gebruiker open heeft staan
   bool m_gep_open = false;

@@ -10,9 +10,10 @@
 #include "reis.h"
 
 class RoutePaneel;
+class Gegevens;
 class piDC;
 
-class VaarroutePi : public opencpn_plugin_118 {
+class VaarroutePi : public opencpn_plugin_118, public wxEvtHandler {
 public:
   explicit VaarroutePi(void* ppimgr);
   ~VaarroutePi() override = default;
@@ -52,6 +53,7 @@ public:
   void Herteken();
   void SpringNaar(double lat, double lon, int object_index);
   void ExporteerGPX(int route_index);
+  void GegevensBijwerken();
 
 private:
   void Teken(piDC& dc, PlugIn_ViewPort* vp, int canvas_ix);
@@ -68,4 +70,6 @@ private:
   PlugIn_ViewPort m_vp[2];  // laatst getekende kaartbeeld per kaartvenster
   bool m_vp_ok[2] = {false, false};
   wxPoint m_muis_neer;
+  Gegevens* m_gegevens = nullptr;
+  wxTimer m_start_timer;
 };
