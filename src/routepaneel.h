@@ -32,6 +32,13 @@ private:
                              bool vet = false);
   wxString TijdTot(double km) const;
   void BewaarStand();
+  /// Breek tekst af op de beschikbare breedte op een gegeven diepte in de boom.
+  wxArrayString Afbreken(const wxString& tekst, int diepte, bool vet = false) const;
+  wxString Inkorten(const wxString& tekst, int diepte, bool vet = false) const;
+  int Beschikbaar(int diepte) const;
+  void VoegRegelsToe(wxTreeItemId ouder, const wxString& tekst, int diepte);
+  void OnGrootte(wxSizeEvent&);
+  void OnTimer(wxTimerEvent&);
 
   void OnRoute(wxCommandEvent&);
   void OnFilter(wxCommandEvent&);
@@ -60,4 +67,6 @@ private:
   bool m_open[5] = {false, true, false, true, true};
   std::vector<int> m_open_objecten;
   wxTreeItemId m_delen[5];
+  wxTimer m_timer;
+  int m_breedte = 0;
 };

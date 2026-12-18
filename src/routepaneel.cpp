@@ -6,6 +6,10 @@
 #include <cmath>
 
 #include <wx/filedlg.h>
+#ifdef __WXMSW__
+#include <wx/msw/wrapwin.h>
+#include <commctrl.h>
+#endif
 
 #include "vaarroute_pi.h"
 
@@ -97,6 +101,11 @@ RoutePaneel::RoutePaneel(wxWindow* ouder, VaarroutePi* plugin)
   m_iconen->Add(Bolletje(wxColour(24, 95, 165), maat));
   m_iconen->Add(Bolletje(wxNullColour, maat));
   m_boom->SetImageList(m_iconen);
+#ifdef __WXMSW__
+  // alleen verticaal scrollen; tekst wordt zelf afgebroken
+  HWND hwnd = (HWND)m_boom->GetHWND();
+  ::SetWindowLong(hwnd, GWL_STYLE, ::GetWindowLong(hwnd, GWL_STYLE) | TVS_NOHSCROLL);
+#endif
   hoofd->Add(m_boom, 1, wxEXPAND | wxALL, 8);
 
   auto* knoppen = new wxBoxSizer(wxHORIZONTAL);
@@ -119,6 +128,88 @@ RoutePaneel::RoutePaneel(wxWindow* ouder, VaarroutePi* plugin)
   Bind(wxEVT_BUTTON, &RoutePaneel::OnLaad, this, ID_LAAD);
   Bind(wxEVT_BUTTON, &RoutePaneel::OnNaarRoute, this, ID_NAAR_ROUTE);
   m_boom->Bind(wxEVT_TREE_SEL_CHANGED, &RoutePaneel::OnSelectie, this);
+  m_timer.SetOwner(this);
+  Bind(wxEVT_TIMER, &RoutePaneel::OnTimer, this);
+  Bind(wxEVT_SIZE, &RoutePaneel::OnGrootte, this);
+}
+
+void RoutePaneel::OnGrootte(wxSizeEvent& ev) {
+  ev.Skip();
+  int b = GetClientSize().GetWidth();
+  if (std::abs(b - m_breedte) > FromDIP(12)) m_timer.StartOnce(250);
+}
+
+void RoutePaneel::OnTimer(wxTimerEvent&) {
+  m_breedte = GetClientSize().GetWidth();
+  VulKop();
+  Bouw();
+}
+
+int RoutePaneel::Beschikbaar(int diepte) const {
+  int scroll = wxSystemSettings::GetMetric(wxSYS_VSCROLL_X, m_boom);
+  int b = m_boom->GetClientSize().GetWidth() - scroll / 2 -
+          (int)m_boom->GetIndent() * (diepte + 1) - FromDIP(14) - FromDIP(16);
+  return std::max(FromDIP(80), b);
+}
+
+wxArrayString RoutePaneel::Afbreken(const wxString& tekst, int diepte, bool vet) const {
+  wxFont f = m_boom->GetFont();
+  if (vet) f.SetWeight(wxFONTWEIGHT_BOLD);
+  const int max = Beschikbaar(diepte);
+  auto breed = [&](const wxString& t) {
+    int w = 0, h = 0;
+    m_boom->GetTextExtent(t, &w, &h, nullptr, nullptr, &f);
+    return w;
+  };
+  wxArrayString uit;
+  wxString regel;
+  wxString rest = tekst;
+  rest.Replace("\n", " ");
+  rest.Replace("\r", "");
+  while (!rest.IsEmpty()) {
+    // volgend woord, inclusief de spatie erachter
+    size_t p = rest.find(' ');
+    wxString woord = p == wxString::npos ? rest : rest.Left(p + 1);
+    rest = p == wxString::npos ? wxString() : rest.Mid(p + 1);
+    if (breed(regel + woord) <= max) {
+      regel += woord;
+      continue;
+    }
+    if (!regel.IsEmpty()) {
+      uit.Add(regel.Trim());
+      regel.clear();
+    }
+    // te lang woord (bijv. een webadres): hard afbreken
+    while (breed(woord) > max && woord.length() > 1) {
+      size_t n = woord.length();
+      while (n > 1 && breed(woord.Left(n)) > max) n--;
+      uit.Add(woord.Left(n));
+      woord = woord.Mid(n);
+    }
+    regel = woord;
+  }
+  if (!regel.Trim().IsEmpty()) uit.Add(regel);
+  if (uit.IsEmpty()) uit.Add("");
+  return uit;
+}
+
+wxString RoutePaneel::Inkorten(const wxString& tekst, int diepte, bool vet) const {
+  wxArrayString r = Afbreken(tekst, diepte, vet);
+  if (r.size() <= 1) return tekst;
+  return r[0] + wxString::FromUTF8("…");
+}
+
+void RoutePaneel::VoegRegelsToe(wxTreeItemId ouder, const wxString& tekst, int diepte) {
+  // vervolgregels springen in, zodat zichtbaar is waar een nieuw gegeven begint
+  wxArrayString eerste = Afbreken(tekst, diepte);
+  if (eerste.size() <= 1) {
+    m_boom->AppendItem(ouder, tekst, IC_LEEG, IC_LEEG, new ItemData(-1));
+    return;
+  }
+  m_boom->AppendItem(ouder, eerste[0], IC_LEEG, IC_LEEG, new ItemData(-1));
+  wxString rest = tekst.Mid(eerste[0].length()).Trim(false);
+  for (const auto& r : Afbreken(rest, diepte + 1))
+    m_boom->AppendItem(ouder, "      " + r, IC_LEEG, IC_LEEG, new ItemData(-1));
 }
 
 RoutePaneel::~RoutePaneel() { delete m_iconen; }
@@ -149,14 +240,21 @@ void RoutePaneel::VulKop() {
   }
   m_titel->SetLabel(m_reis->naam);
   m_info->SetLabel(m_reis->schip + U(" · ") + Periode(m_reis->start, m_reis->eind));
+  m_info->Wrap(std::max(FromDIP(150), GetClientSize().GetWidth() - FromDIP(16)));
   wxString red;
   if (m_route < (int)m_reis->routes.size()) {
     const Route& r = m_reis->routes[m_route];
     for (const auto& x : r.redenen) red += U("✗ ") + x + "\n";
-    if (!r.vrij_vanaf.IsEmpty()) red += U("→ weer mogelijk vanaf ") + r.vrij_vanaf;
+    if (!r.vrij_vanaf.IsEmpty()) {
+      wxDateTime d;
+      wxString datum = r.vrij_vanaf;
+      if (d.ParseISODate(r.vrij_vanaf))
+        datum = wxString::Format("%d %s %d", d.GetDay(), MAANDEN[d.GetMonth()], d.GetYear());
+      red += U("→ weer mogelijk vanaf ") + datum;
+    }
   }
   m_redenen->SetLabel(red.Trim());
-  m_redenen->Wrap(std::max(200, GetClientSize().GetWidth() - 16));
+  m_redenen->Wrap(std::max(FromDIP(150), GetClientSize().GetWidth() - FromDIP(16)));
   m_redenen->Show(!red.IsEmpty());
   Layout();
 }
@@ -169,8 +267,9 @@ wxString RoutePaneel::TijdTot(double km) const {
 }
 
 void RoutePaneel::BewaarStand() {
-  for (int d = 0; d < 5; d++)
-    if (m_delen[d].IsOk()) m_open[d] = m_boom->IsExpanded(m_delen[d]);
+  for (int d = 0; d < 5; d++)  // lege delen kunnen niet open: stand dan bewaren
+    if (m_delen[d].IsOk() && m_boom->ItemHasChildren(m_delen[d]))
+      m_open[d] = m_boom->IsExpanded(m_delen[d]);
   m_open_objecten.clear();
   for (int d = 0; d < 5; d++) {
     if (!m_delen[d].IsOk()) continue;
@@ -189,7 +288,7 @@ wxTreeItemId RoutePaneel::VoegObjectToe(wxTreeItemId ouder, int i, const wxStrin
   const Object& o = m_reis->routes[m_route].objecten[i];
   int ic = o.laag == 1 ? IC_ROOD : o.laag == 2 ? IC_ORANJE
            : (o.status != "vrij" || o.soort == "sluis") ? IC_PAARS : IC_GRIJS;
-  wxString tekst = voor + o.naam;
+  wxString tekst = Inkorten(voor + o.naam, 2, vet);
   auto id = m_boom->AppendItem(ouder, tekst, ic, ic, new ItemData(i));
   if (vet) {
     m_boom->SetItemBold(id, true);
@@ -198,12 +297,12 @@ wxTreeItemId RoutePaneel::VoegObjectToe(wxTreeItemId ouder, int i, const wxStrin
   if (o.laag == 1) m_boom->SetItemTextColour(id, wxColour(163, 45, 45));
   // eerste regel: wat er aan de hand is; daarna de objectkaart
   wxString eerste = o.melding.IsEmpty() ? o.Samenvatting() : o.melding + U(" · ") + o.Samenvatting();
-  m_boom->AppendItem(id, eerste, IC_LEEG, IC_LEEG, new ItemData(-1));
-  for (const auto& w : o.wanneer) m_boom->AppendItem(id, w, IC_LEEG, IC_LEEG, new ItemData(-1));
+  VoegRegelsToe(id, eerste, 3);
+  for (const auto& w : o.wanneer) VoegRegelsToe(id, w, 3);
   for (const auto& kv : o.kaart) {
-    wxString waarde = kv.second;
-    waarde.Replace("\n", " ");
-    m_boom->AppendItem(id, kv.first + ": " + waarde, IC_LEEG, IC_LEEG, new ItemData(-1));
+    // bedieningstijden staan al per dag hierboven
+    if (!o.wanneer.IsEmpty() && kv.first.StartsWith("Bedieningstijden")) continue;
+    VoegRegelsToe(id, kv.first + ": " + kv.second, 3);
   }
   if (std::find(m_open_objecten.begin(), m_open_objecten.end(), i) != m_open_objecten.end())
     m_boom->Expand(id);
@@ -243,17 +342,15 @@ void RoutePaneel::Bouw() {
   for (const auto& s : r.marifoon) {
     if (m_km >= s.van_km && m_km < s.tot_km) {
       auto id = m_boom->AppendItem(
-          m_delen[1],
-          "Uitluisteren marifoon " + s.kanaal + U(" · ") + s.naam + U(" · nog ") +
-              Getal(s.tot_km - m_km) + " km",
+          m_delen[1], Inkorten("Uitluisteren marifoon " + s.kanaal + U(" · ") + s.naam, 2, true),
           IC_BLAUW, IC_BLAUW, new ItemData(-1));
       m_boom->SetItemBold(id, true);
-      m_boom->AppendItem(id, s.post + (s.telefoon.IsEmpty() ? "" : U(" · tel. ") + s.telefoon),
-                         IC_LEEG, IC_LEEG, new ItemData(-1));
+      VoegRegelsToe(id, "Nog " + Getal(s.tot_km - m_km) + U(" km in deze sector"), 3);
+      VoegRegelsToe(id, s.post + (s.telefoon.IsEmpty() ? "" : U(" · tel. ") + s.telefoon), 3);
     } else if (s.van_km >= m_km && s.van_km - m_km <= 15) {
       m_boom->AppendItem(m_delen[1],
-                         "Over " + Getal(s.van_km - m_km) + " km: marifoon " + s.kanaal +
-                             U(" · ") + s.naam,
+                         Inkorten("Over " + Getal(s.van_km - m_km) + " km: marifoon " + s.kanaal +
+                                      U(" · ") + s.naam, 2),
                          IC_BLAUW, IC_BLAUW, new ItemData(-1));
     }
   }
@@ -278,8 +375,8 @@ void RoutePaneel::Bouw() {
       const Sector& s = r.marifoon[si];
       if (s.van_km < m_km) continue;
       m_boom->AppendItem(m_delen[2],
-                         Getal(s.van_km - m_km) + U(" km · ") + s.naam + U(" · marifoon ") +
-                             s.kanaal + U(" · uitluisteren"),
+                         Inkorten(Getal(s.van_km - m_km) + U(" km · ") + s.naam + U(" · marifoon ") +
+                                      s.kanaal, 2),
                          IC_BLAUW, IC_BLAUW, new ItemData(-1));
     }
     VoegObjectToe(m_delen[2], voor[j], Getal(o.km - m_km) + U(" km · "));
