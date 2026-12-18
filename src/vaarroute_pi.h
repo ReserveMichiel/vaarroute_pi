@@ -7,6 +7,10 @@
 
 #include "config.h"
 #include "ocpn_plugin.h"
+#include <memory>
+#include <thread>
+
+#include "netwerk.h"
 #include "reis.h"
 
 class RoutePaneel;
@@ -39,6 +43,8 @@ public:
   void OnToolbarToolCallback(int id) override;
   void UpdateAuiStatus() override;
   void SetPositionFixEx(PlugIn_Position_Fix_Ex& pfix) override;
+  void SetCursorLatLon(double lat, double lon) override;
+  void OnContextMenuItemCallback(int id) override;
   bool MouseEventHook(wxMouseEvent& event) override;
 
   using opencpn_plugin_118::RenderGLOverlayMultiCanvas;
@@ -55,10 +61,25 @@ public:
   void ExporteerGPX(int route_index);
   void GegevensBijwerken();
 
+  // plannen
+  bool NetwerkKlaar() const { return m_netwerk && m_netwerk->Geladen(); }
+  const Schip& HuidigSchip() const { return m_schip; }
+  void BewerkSchip();
+  bool MijnPositie(double* lat, double* lon) const;
+  wxArrayString Vaarwegnamen() const;
+  /// Plan een reis en toon hem. Geeft een foutmelding terug, of leeg.
+  wxString Plan(const LL& van, const LL& naar, const std::vector<LL>& via,
+                const wxArrayString& via_vaarweg, const wxDateTime& start,
+                const wxDateTime& eind);
+
 private:
   void Teken(piDC& dc, PlugIn_ViewPort* vp, int canvas_ix);
   bool PaneelZichtbaar() const;
+  void TekenPlanpunten(piDC& dc, PlugIn_ViewPort* vp);
   void ToonPaneel(bool tonen);
+  void LaadNetwerk();
+  void LeesSchip();
+  void BewaarSchip();
 
   wxBitmap m_icoon;
   RoutePaneel* m_paneel = nullptr;
@@ -71,5 +92,13 @@ private:
   bool m_vp_ok[2] = {false, false};
   wxPoint m_muis_neer;
   Gegevens* m_gegevens = nullptr;
+  std::unique_ptr<Netwerk> m_netwerk;
+  std::thread m_laad;
+  bool m_laad_bezig = false;
+  Schip m_schip;
+  double m_cursor_lat = 0, m_cursor_lon = 0;
+  double m_pos_lat = 0, m_pos_lon = 0;
+  bool m_pos_ok = false;
+  int m_menu_start = -1, m_menu_via = -1, m_menu_eind = -1;
   wxTimer m_start_timer;
 };

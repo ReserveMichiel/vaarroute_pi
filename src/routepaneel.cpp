@@ -50,7 +50,7 @@ ItemData* Data(wxTreeCtrl* boom, wxTreeItemId item) {
 }
 
 enum { ID_ROUTE = wxID_HIGHEST + 300, ID_FILTER, ID_LAAD, ID_NAAR_ROUTE, ID_GEP, ID_ACT, ID_BOOM,
-       ID_BIJWERKEN };
+       ID_BIJWERKEN, ID_PLANKNOP, ID_PLAN, ID_SCHIP, ID_GPS, ID_VIA_WEG, ID_VAARWEG_PLUS };
 
 const char* MAANDEN[12] = {"januari", "februari", "maart",     "april",   "mei",      "juni",
                            "juli",    "augustus", "september", "oktober", "november", "december"};
@@ -79,6 +79,10 @@ RoutePaneel::RoutePaneel(wxWindow* ouder, VaarroutePi* plugin)
     : wxPanel(ouder, wxID_ANY), m_plugin(plugin) {
   auto* hoofd = new wxBoxSizer(wxVERTICAL);
 
+  m_plan_knop = new wxButton(this, ID_PLANKNOP, U("Reis plannen…"));
+  hoofd->Add(m_plan_knop, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, 8);
+  BouwPlanblok(hoofd);
+
   m_titel = new wxStaticText(this, wxID_ANY, "Vaarroute");
   wxFont vet = m_titel->GetFont();
   vet.SetWeight(wxFONTWEIGHT_BOLD);
@@ -91,6 +95,9 @@ RoutePaneel::RoutePaneel(wxWindow* ouder, VaarroutePi* plugin)
 
   m_keuze = new wxChoice(this, ID_ROUTE);
   hoofd->Add(m_keuze, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, 8);
+
+  m_rest = new wxStaticText(this, wxID_ANY, "");
+  hoofd->Add(m_rest, 0, wxLEFT | wxRIGHT | wxTOP, 8);
 
   m_redenen = new wxStaticText(this, wxID_ANY, "");
   m_redenen->SetForegroundColour(ROOD);
@@ -155,6 +162,39 @@ RoutePaneel::RoutePaneel(wxWindow* ouder, VaarroutePi* plugin)
   Bind(wxEVT_BUTTON, &RoutePaneel::OnLaad, this, ID_LAAD);
   Bind(wxEVT_BUTTON, &RoutePaneel::OnNaarRoute, this, ID_NAAR_ROUTE);
   Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { m_plugin->GegevensBijwerken(); }, ID_BIJWERKEN);
+  Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
+    m_planblok->Show(!m_planblok->IsShown());
+    VulPlanblok();
+    Layout();
+    m_plugin->Herteken();
+  }, ID_PLANKNOP);
+  Bind(wxEVT_BUTTON, &RoutePaneel::OnPlan, this, ID_PLAN);
+  Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { m_plugin->BewerkSchip(); }, ID_SCHIP);
+  Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
+    m_van = PlanPunt();
+    m_van.gps = true;
+    m_van.gezet = true;
+    VulPlanblok();
+    m_plugin->Herteken();
+  }, ID_GPS);
+  Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
+    int i = m_via_lijst->GetSelection();
+    if (i == wxNOT_FOUND) i = (int)(m_via.size() + m_via_vaarweg.size()) - 1;
+    if (i < 0) return;
+    if (i < (int)m_via.size())
+      m_via.erase(m_via.begin() + i);
+    else if (i - (int)m_via.size() < (int)m_via_vaarweg.size())
+      m_via_vaarweg.RemoveAt(i - m_via.size());
+    VulPlanblok();
+    m_plugin->Herteken();
+  }, ID_VIA_WEG);
+  Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
+    wxString n = m_vaarweg_invoer->GetValue().Strip(wxString::both);
+    if (n.IsEmpty()) return;
+    m_via_vaarweg.Add(n);
+    m_vaarweg_invoer->Clear();
+    VulPlanblok();
+  }, ID_VAARWEG_PLUS);
   m_timer.SetOwner(this);
   Bind(wxEVT_TIMER, &RoutePaneel::OnTimer, this);
   Bind(wxEVT_SIZE, &RoutePaneel::OnGrootte, this);
@@ -182,7 +222,7 @@ wxTreeCtrl* RoutePaneel::MaakBoom(int id) {
 // Tekst
 
 wxString RoutePaneel::TijdTot(double km) const {
-  double kn = m_sog > 0.5 ? m_sog : 6.0;
+  double kn = m_sog > 0.5 ? m_sog : (m_reis ? m_reis->kruissnelheid : 6.0);
   int min = (int)std::lround(std::max(0.0, km) / (kn * 1.852) * 60);
   if (min < 60) return wxString::Format("ca. %d min", min);
   return wxString::Format("ca. %d u %02d", min / 60, min % 60);
@@ -289,8 +329,14 @@ void RoutePaneel::ToonReis(const Reis* reis) {
   if (m_reis) {
     for (size_t i = 0; i < m_reis->routes.size(); i++) {
       const Route& r = m_reis->routes[i];
+      int open = 0, sluizen = 0;
+      for (const auto& o : r.objecten) {
+        if (o.status == "open") open++;
+        if (o.soort == "sluis") sluizen++;
+      }
       m_keuze->Append(wxString::Format("Route %c", char('A' + i)) + U(" · ") +
-                      Getal(r.km / 1.852, 1) + U(" NM · ") + r.status);
+                      Getal(r.km / 1.852, 1) + U(" NM · ") + Vaartijd(r.km, open, sluizen) +
+                      U(" · ") + r.status);
     }
     if (!m_reis->routes.empty()) m_keuze->SetSelection(0);
   }
@@ -305,7 +351,7 @@ void RoutePaneel::VulKop() {
   int breed = std::max(FromDIP(150), GetClientSize().GetWidth() - FromDIP(16));
   if (!m_reis) {
     m_titel->SetLabel("Geen reis geladen");
-    m_info->SetLabel(U("Kies ‘Laad reis…’"));
+    m_info->SetLabel(U("Plan een reis met ‘Reis plannen…’ hierboven."));
     m_redenen->Hide();
     return;
   }
@@ -381,6 +427,7 @@ void RoutePaneel::Bouw() {
       (r.objecten[i].km < m_km ? gep : voor).push_back(i);
     }
   }
+  WerkRestBij();
   for (auto* b : {m_gep, m_act, m_boom}) {
     b->Freeze();
     b->DeleteAllItems();
@@ -498,7 +545,25 @@ void RoutePaneel::WerkBoomBij(wxTreeCtrl* boom, wxTreeItemId item) {
   }
 }
 
+void RoutePaneel::WerkRestBij() {
+  if (m_reis && m_route < (int)m_reis->routes.size()) {
+    const Route& r = m_reis->routes[m_route];
+    int open = 0, sluizen = 0;
+    for (const auto& o : r.objecten) {
+      if (o.km < m_km) continue;
+      if (o.status == "open") open++;
+      if (o.soort == "sluis") sluizen++;
+    }
+    double rest = std::max(0.0, r.km - m_km);
+    m_rest->SetLabel(U("Nog ") + Getal(rest / 1.852, 1) + U(" NM · ") + Vaartijd(rest, open, sluizen) +
+                     wxString::Format(U(" · %d bruggen open, %d sluizen"), open, sluizen));
+  } else {
+    m_rest->SetLabel("");
+  }
+}
+
 void RoutePaneel::WerkAfstandenBij() {
+  WerkRestBij();
   if (!m_reis) return;
   for (auto* b : {m_act, m_boom}) WerkBoomBij(b, b->GetRootItem());
   m_laatst_bijgewerkt = wxGetLocalTimeMillis();
@@ -618,6 +683,196 @@ void RoutePaneel::OnLaad(wxCommandEvent&) {
   wxFileDialog dlg(this, "Reis laden", "", "", "Reisbestanden (*.json)|*.json",
                    wxFD_OPEN | wxFD_FILE_MUST_EXIST);
   if (dlg.ShowModal() == wxID_OK) m_plugin->LaadReis(dlg.GetPath(), true);
+}
+
+// ---------------------------------------------------------------------------
+// Plannen
+
+void RoutePaneel::BouwPlanblok(wxSizer* hoofd) {
+  m_planblok = new wxPanel(this);
+  auto* g = new wxFlexGridSizer(2, 4, 6);
+  g->AddGrowableCol(1);
+  auto label = [&](const char* t) {
+    auto* l = new wxStaticText(m_planblok, wxID_ANY, U(t));
+    l->SetForegroundColour(wxSystemSettings::GetColour(wxSYS_COLOUR_GRAYTEXT));
+    g->Add(l, 0, wxALIGN_CENTER_VERTICAL);
+  };
+  auto rij = [&](wxWindow* a, wxWindow* b) {
+    auto* r = new wxBoxSizer(wxHORIZONTAL);
+    r->Add(a, 1, wxALIGN_CENTER_VERTICAL | wxRIGHT, 4);
+    if (b) r->Add(b, 0, wxALIGN_CENTER_VERTICAL);
+    g->Add(r, 1, wxEXPAND);
+  };
+
+  label("Schip");
+  m_schip_label = new wxStaticText(m_planblok, wxID_ANY, "", wxDefaultPosition, wxDefaultSize,
+                                   wxST_ELLIPSIZE_END);
+  rij(m_schip_label, new wxButton(m_planblok, ID_SCHIP, "Wijzig", wxDefaultPosition, wxDefaultSize,
+                                  wxBU_EXACTFIT));
+  label("Van");
+  m_van_label = new wxStaticText(m_planblok, wxID_ANY, "", wxDefaultPosition, wxDefaultSize,
+                                 wxST_ELLIPSIZE_END);
+  rij(m_van_label, new wxButton(m_planblok, ID_GPS, "Mijn positie", wxDefaultPosition,
+                                wxDefaultSize, wxBU_EXACTFIT));
+  label("Naar");
+  m_naar_label = new wxStaticText(m_planblok, wxID_ANY, "", wxDefaultPosition, wxDefaultSize,
+                                  wxST_ELLIPSIZE_END);
+  rij(m_naar_label, nullptr);
+  label("Via");
+  m_via_lijst = new wxListBox(m_planblok, wxID_ANY, wxDefaultPosition, wxSize(-1, FromDIP(54)));
+  rij(m_via_lijst, new wxButton(m_planblok, ID_VIA_WEG, U("Weg"), wxDefaultPosition,
+                                wxDefaultSize, wxBU_EXACTFIT));
+  g->AddSpacer(0);
+  m_vaarweg_invoer = new wxTextCtrl(m_planblok, wxID_ANY, "", wxDefaultPosition, wxDefaultSize,
+                                    wxTE_PROCESS_ENTER);
+  m_vaarweg_invoer->SetHint("vaarweg, bijv. Lek");
+  m_vaarweg_invoer->Bind(wxEVT_TEXT_ENTER, [this](wxCommandEvent&) {
+    wxCommandEvent e(wxEVT_BUTTON, ID_VAARWEG_PLUS);
+    ProcessEvent(e);
+  });
+  rij(m_vaarweg_invoer, new wxButton(m_planblok, ID_VAARWEG_PLUS, "+ vaarweg", wxDefaultPosition,
+                                     wxDefaultSize, wxBU_EXACTFIT));
+  label("Periode");
+  auto* per = new wxBoxSizer(wxHORIZONTAL);
+  m_datum_van = new wxDatePickerCtrl(m_planblok, wxID_ANY);
+  m_datum_tot = new wxDatePickerCtrl(m_planblok, wxID_ANY);
+  m_datum_van->Bind(wxEVT_DATE_CHANGED, [this](wxDateEvent& e) {
+    if (m_datum_tot->GetValue() < e.GetDate()) m_datum_tot->SetValue(e.GetDate());
+  });
+  per->Add(m_datum_van, 1, wxRIGHT, 4);
+  per->Add(new wxStaticText(m_planblok, wxID_ANY, "t/m"), 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 4);
+  per->Add(m_datum_tot, 1);
+  g->Add(per, 1, wxEXPAND);
+
+  auto* blok = new wxBoxSizer(wxVERTICAL);
+  blok->Add(g, 0, wxEXPAND);
+  auto* hint = new wxStaticText(m_planblok, wxID_ANY,
+                                U("Kies start, via en eind met rechts klikken op de kaart."));
+  hint->SetForegroundColour(wxSystemSettings::GetColour(wxSYS_COLOUR_GRAYTEXT));
+  blok->Add(hint, 0, wxTOP, 6);
+  m_netwerk_status = new wxStaticText(m_planblok, wxID_ANY, "");
+  blok->Add(m_netwerk_status, 0, wxTOP, 4);
+  m_plan_melding = new wxStaticText(m_planblok, wxID_ANY, "");
+  m_plan_melding->SetForegroundColour(ROOD);
+  blok->Add(m_plan_melding, 0, wxEXPAND | wxTOP, 4);
+  blok->Add(new wxButton(m_planblok, ID_PLAN, "Plan route"), 0, wxEXPAND | wxTOP, 6);
+  m_planblok->SetSizer(blok);
+  hoofd->Add(m_planblok, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, 8);
+  m_planblok->Hide();
+  m_van.gps = true;
+  m_van.gezet = true;
+  VulPlanblok();
+}
+
+wxString RoutePaneel::PuntTekst(const PlanPunt& p) const {
+  if (!p.gezet) return U("rechts klikken op de kaart");
+  if (p.gps) return U("mijn positie (GPS)");
+  return wxString::Format(U("%.4f° N  %.4f° O"), p.p.lat, p.p.lon);
+}
+
+void RoutePaneel::VulPlanblok() {
+  if (!m_planblok) return;
+  ToonSchip();
+  m_van_label->SetLabel(PuntTekst(m_van));
+  m_naar_label->SetLabel(PuntTekst(m_naar));
+  m_via_lijst->Clear();
+  for (size_t i = 0; i < m_via.size(); i++)
+    m_via_lijst->Append(wxString::Format("Punt %zu: ", i + 1) + PuntTekst(m_via[i]));
+  for (const auto& n : m_via_vaarweg) m_via_lijst->Append("Vaarweg: " + n);
+  m_plan_knop->SetLabel(m_planblok->IsShown() ? U("Planning verbergen") : U("Reis plannen…"));
+}
+
+void RoutePaneel::ToonSchip() {
+  if (!m_schip_label) return;
+  const Schip& s = m_plugin->HuidigSchip();
+  const wxString maal = U(" × ");
+  m_schip_label->SetLabel(s.naam + U(" · ") + Getal(s.lengte, 2) + maal + Getal(s.breedte, 2) +
+                          maal + Getal(s.hoogte, 2) + U(" m · ") + Getal(s.kruissnelheid, 1) +
+                          " kn");
+}
+
+void RoutePaneel::ZetPlanPunt(int soort, double lat, double lon) {
+  PlanPunt p;
+  p.gezet = true;
+  p.p = LL{lon, lat};
+  if (soort == 0)
+    m_van = p;
+  else if (soort == 1)
+    m_via.push_back(p);
+  else
+    m_naar = p;
+  m_planblok->Show();
+  m_plan_melding->SetLabel("");
+  VulPlanblok();
+  Layout();
+}
+
+void RoutePaneel::ZetNetwerkStatus(const wxString& tekst) {
+  if (!m_netwerk_status) return;
+  m_netwerk_status->SetLabel(tekst);
+  m_planblok->Layout();
+  Layout();
+}
+
+void RoutePaneel::ZetVaarwegnamen(const wxArrayString& namen) {
+  if (m_vaarweg_invoer) m_vaarweg_invoer->AutoComplete(namen);
+}
+
+std::vector<std::pair<int, LL>> RoutePaneel::PlanPunten() const {
+  std::vector<std::pair<int, LL>> uit;
+  double lat, lon;
+  if (m_van.gezet) {
+    if (!m_van.gps)
+      uit.push_back({0, m_van.p});
+    else if (m_plugin->MijnPositie(&lat, &lon))
+      uit.push_back({0, LL{lon, lat}});
+  }
+  for (const auto& v : m_via) uit.push_back({1, v.p});
+  if (m_naar.gezet) uit.push_back({2, m_naar.p});
+  return uit;
+}
+
+void RoutePaneel::OnPlan(wxCommandEvent&) {
+  m_plan_melding->SetLabel("");
+  LL van;
+  if (m_van.gps) {
+    double lat, lon;
+    if (!m_plugin->MijnPositie(&lat, &lon)) {
+      m_plan_melding->SetLabel(U("Geen GPS-positie: kies de start met rechts klikken op de kaart."));
+      Layout();
+      return;
+    }
+    van = LL{lon, lat};
+  } else {
+    van = m_van.p;
+  }
+  if (!m_naar.gezet) {
+    m_plan_melding->SetLabel(U("Kies eerst een eindpunt: rechts klikken op de kaart → ‘eindig hier’."));
+    Layout();
+    return;
+  }
+  std::vector<LL> via;
+  for (const auto& v : m_via) via.push_back(v.p);
+  wxBusyCursor bezig;
+  wxString fout = m_plugin->Plan(van, m_naar.p, via, m_via_vaarweg, m_datum_van->GetValue(),
+                                 m_datum_tot->GetValue());
+  if (m_reis && !m_reis->routes.empty() && (fout.IsEmpty() || fout.StartsWith("Let op"))) {
+    m_planblok->Hide();
+    VulPlanblok();
+    if (!fout.IsEmpty()) m_redenen->SetLabel(fout);
+  } else {
+    m_plan_melding->SetLabel(fout);
+  }
+  m_plan_melding->Wrap(std::max(FromDIP(150), GetClientSize().GetWidth() - FromDIP(24)));
+  Layout();
+}
+
+wxString RoutePaneel::Vaartijd(double km, int bruggen, int sluizen) const {
+  double kn = m_reis ? m_reis->kruissnelheid : 6.0;
+  if (kn <= 0) kn = 6.0;
+  // kruissnelheid + 15 min per brug die open moet + 45 min per sluis
+  int min = (int)std::lround(km / (kn * 1.852) * 60 + 15 * bruggen + 45 * sluizen);
+  return wxString::Format("ca. %d u %02d", min / 60, min % 60);
 }
 
 void RoutePaneel::ZetGegevensStatus(const wxString& tekst, bool bezig) {

@@ -8,6 +8,10 @@
 #include <wx/wx.h>
 #include <wx/imaglist.h>
 #include <wx/treectrl.h>
+#include <wx/datectrl.h>
+#include <wx/dateevt.h>
+
+#include "netwerk.h"
 
 #include "reis.h"
 
@@ -39,6 +43,16 @@ public:
   /// Statusregel van de vaarweggegevens; bezig=true toont een lopende actie.
   void ZetGegevensStatus(const wxString& tekst, bool bezig);
 
+  // plannen
+  /// soort 0 = start, 1 = via, 2 = eind (rechts klikken op de kaart).
+  void ZetPlanPunt(int soort, double lat, double lon);
+  void ZetNetwerkStatus(const wxString& tekst);
+  void ZetVaarwegnamen(const wxArrayString& namen);
+  void ToonSchip();
+  /// Punten van de planning, om op de kaart te tekenen: (soort, positie).
+  std::vector<std::pair<int, LL>> PlanPunten() const;
+  bool PlanblokOpen() const { return m_planblok && m_planblok->IsShown(); }
+
 private:
   enum Soort { KOP_AFSTAND, KOP_EERST, KOP_GEPASSEERD, DETAIL, SECTOR_NU, SECTOR_STRAKS,
                SECTOR_LIJST, DEEL };
@@ -49,6 +63,7 @@ private:
   void BouwActueel(const std::vector<int>& voor);
   void BouwRest(const std::vector<int>& voor);
   void WerkAfstandenBij();
+  void WerkRestBij();
   void WerkBoomBij(wxTreeCtrl* boom, wxTreeItemId item);
   void PasHoogtesAan();
   int ZichtbareRegels(wxTreeCtrl* boom, wxTreeItemId item) const;
@@ -67,6 +82,15 @@ private:
   int Beschikbaar(int diepte) const;
   void VoegRegelsToe(wxTreeCtrl* boom, wxTreeItemId ouder, const wxString& tekst, int diepte);
 
+  struct PlanPunt {
+    bool gps = false, gezet = false;
+    LL p;
+  };
+  void BouwPlanblok(wxSizer* hoofd);
+  void VulPlanblok();
+  void OnPlan(wxCommandEvent&);
+  wxString PuntTekst(const PlanPunt& p) const;
+  wxString Vaartijd(double km, int bruggen, int sluizen) const;
   void OnRoute(wxCommandEvent&);
   void OnFilter(wxCommandEvent&);
   void OnLaad(wxCommandEvent&);
@@ -105,7 +129,18 @@ private:
   std::set<int> m_open_act;
   std::set<int> m_open_sector;
 
-  int m_gekozen = -1;  // object dat gemarkeerd is (klik in lijst of op kaart)
+  int m_gekozen = -1;
+  // planning
+  wxPanel* m_planblok = nullptr;
+  wxButton* m_plan_knop = nullptr;
+  wxStaticText *m_schip_label = nullptr, *m_van_label = nullptr, *m_naar_label = nullptr;
+  wxStaticText *m_netwerk_status = nullptr, *m_plan_melding = nullptr, *m_rest = nullptr;
+  wxListBox* m_via_lijst = nullptr;
+  wxTextCtrl* m_vaarweg_invoer = nullptr;
+  wxDatePickerCtrl *m_datum_van = nullptr, *m_datum_tot = nullptr;
+  PlanPunt m_van, m_naar;
+  std::vector<PlanPunt> m_via;
+  wxArrayString m_via_vaarweg;  // object dat gemarkeerd is (klik in lijst of op kaart)
   wxTimer m_timer;
   int m_breedte = 0;
 };

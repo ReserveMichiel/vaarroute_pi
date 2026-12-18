@@ -6,6 +6,7 @@
 #include <string>
 
 #include <wx/aui/aui.h>
+#include <wx/valnum.h>
 #include <wx/fileconf.h>
 #include <wx/ffile.h>
 #include <wx/filename.h>
@@ -85,6 +86,14 @@ int VaarroutePi::Init() {
     aui->Update();
   }
 
+  LeesSchip();
+
+  // rechts klikken op de kaart: start, via, eindig hier
+  static wxMenu dummy;
+  m_menu_start = AddCanvasContextMenuItem(new wxMenuItem(&dummy, -1, "Vaarroute: start hier"), this);
+  m_menu_via = AddCanvasContextMenuItem(new wxMenuItem(&dummy, -1, "Vaarroute: via hier"), this);
+  m_menu_eind = AddCanvasContextMenuItem(new wxMenuItem(&dummy, -1, "Vaarroute: eindig hier"), this);
+
   // laatst gebruikte reis, anders de voorbeeldreis
   wxString pad;
   wxFileConfig* conf = GetOCPNConfigObject();
@@ -103,9 +112,11 @@ int VaarroutePi::Init() {
   dm.AppendDir("vaarroute_pi");
   dm.AppendDir("fis");
   m_gegevens = new Gegevens(dm.GetPath());
-  m_gegevens->melding = [this](const wxString& tekst, bool klaar, bool) {
+  m_gegevens->melding = [this](const wxString& tekst, bool klaar, bool vernieuwd) {
     if (m_paneel) m_paneel->ZetGegevensStatus(tekst, !klaar);
+    if (klaar && (vernieuwd || !NetwerkKlaar()) && m_gegevens->Compleet()) LaadNetwerk();
   };
+  if (m_gegevens->Compleet()) LaadNetwerk();
   if (m_paneel) {
     wxDateTime t = m_gegevens->LaatsteControle();
     m_paneel->ZetGegevensStatus(t.IsValid() ? U("Vaarweggegevens aanwezig")
@@ -119,11 +130,16 @@ int VaarroutePi::Init() {
   m_start_timer.StartOnce(15000);
 
   return WANTS_OVERLAY_CALLBACK | WANTS_OPENGL_OVERLAY_CALLBACK | INSTALLS_TOOLBAR_TOOL |
-         WANTS_NMEA_EVENTS | USES_AUI_MANAGER | WANTS_CONFIG | WANTS_MOUSE_EVENTS;
+         WANTS_NMEA_EVENTS | USES_AUI_MANAGER | WANTS_CONFIG | WANTS_MOUSE_EVENTS |
+         WANTS_CURSOR_LATLON;
 }
 
 bool VaarroutePi::DeInit() {
   m_start_timer.Stop();
+  if (m_laad.joinable()) m_laad.join();
+  DeletePendingEvents();
+  for (int id : {m_menu_start, m_menu_via, m_menu_eind})
+    if (id >= 0) RemoveCanvasContextMenuItem(id);
   if (m_gegevens) {
     m_gegevens->melding = nullptr;
     delete m_gegevens;
@@ -181,6 +197,11 @@ void VaarroutePi::UpdateAuiStatus() {
 }
 
 void VaarroutePi::SetPositionFixEx(PlugIn_Position_Fix_Ex& pfix) {
+  if (!std::isnan(pfix.Lat) && !std::isnan(pfix.Lon) && (pfix.Lat != 0 || pfix.Lon != 0)) {
+    m_pos_lat = pfix.Lat;
+    m_pos_lon = pfix.Lon;
+    m_pos_ok = true;
+  }
   if (!m_reis_geladen || !m_paneel || std::isnan(pfix.Lat) || std::isnan(pfix.Lon)) return;
   int ri = m_paneel->GekozenRoute();
   if (ri < 0 || ri >= (int)m_reis.routes.size()) return;
@@ -201,6 +222,161 @@ void VaarroutePi::SpringNaar(double lat, double lon, int object_index) {
 
 void VaarroutePi::GegevensBijwerken() {
   if (m_gegevens) m_gegevens->Controleer(true);
+}
+
+// Netwerk op de achtergrond inlezen (een paar seconden); daarna kan er gepland worden.
+void VaarroutePi::LaadNetwerk() {
+  if (m_laad_bezig || !m_gegevens) return;
+  if (m_laad.joinable()) m_laad.join();
+  m_laad_bezig = true;
+  if (m_paneel) m_paneel->ZetNetwerkStatus(U("Vaarwegnet inlezen…"));
+  wxString map = m_gegevens->Map();
+  m_laad = std::thread([this, map] {
+    auto n = new Netwerk;
+    wxString fout;
+    bool ok = n->Laad(map, &fout);
+    CallAfter([this, n, ok, fout] {
+      m_laad_bezig = false;
+      if (ok) {
+        m_netwerk.reset(n);
+        if (m_paneel) {
+          m_paneel->ZetNetwerkStatus("");
+          m_paneel->ZetVaarwegnamen(m_netwerk->Vaarwegnamen());
+        }
+      } else {
+        delete n;
+        if (m_paneel) m_paneel->ZetNetwerkStatus("Vaarwegnet niet te lezen: " + fout);
+      }
+    });
+  });
+}
+
+void VaarroutePi::LeesSchip() {
+  wxFileConfig* c = GetOCPNConfigObject();
+  if (!c) return;
+  c->SetPath("/PlugIns/Vaarroute/Schip");
+  c->Read("Naam", &m_schip.naam, m_schip.naam);
+  c->Read("Lengte", &m_schip.lengte, m_schip.lengte);
+  c->Read("Breedte", &m_schip.breedte, m_schip.breedte);
+  c->Read("Hoogte", &m_schip.hoogte, m_schip.hoogte);
+  c->Read("Diepgang", &m_schip.diepgang, m_schip.diepgang);
+  c->Read("Kruissnelheid", &m_schip.kruissnelheid, m_schip.kruissnelheid);
+  wxString v;
+  c->Read("Vergunningen", &v, "Tilburg");
+  m_schip.vergunningen = wxSplit(v, ',');
+}
+
+void VaarroutePi::BewaarSchip() {
+  wxFileConfig* c = GetOCPNConfigObject();
+  if (!c) return;
+  c->SetPath("/PlugIns/Vaarroute/Schip");
+  c->Write("Naam", m_schip.naam);
+  c->Write("Lengte", m_schip.lengte);
+  c->Write("Breedte", m_schip.breedte);
+  c->Write("Hoogte", m_schip.hoogte);
+  c->Write("Diepgang", m_schip.diepgang);
+  c->Write("Kruissnelheid", m_schip.kruissnelheid);
+  c->Write("Vergunningen", wxJoin(m_schip.vergunningen, ','));
+  c->Flush();
+}
+
+// Eenvoudig venster voor de scheepsgegevens.
+void VaarroutePi::BewerkSchip() {
+  wxDialog dlg(m_paneel, wxID_ANY, "Schip");
+  auto* g = new wxFlexGridSizer(2, 6, 10);
+  g->AddGrowableCol(1);
+  auto getal = [](double v) { return wxString::FromCDouble(v, 2); };
+  struct Veld {
+    const char* label;
+    wxString waarde;
+    wxTextCtrl* ctrl;
+  } velden[] = {{"Naam", m_schip.naam, nullptr},
+                {"Lengte (m)", getal(m_schip.lengte), nullptr},
+                {"Breedte (m)", getal(m_schip.breedte), nullptr},
+                {"Hoogte boven water (m)", getal(m_schip.hoogte), nullptr},
+                {"Diepgang (m)", getal(m_schip.diepgang), nullptr},
+                {"Kruissnelheid (kn)", getal(m_schip.kruissnelheid), nullptr},
+                {"Ligplaatsvergunningen", wxJoin(m_schip.vergunningen, ','), nullptr}};
+  for (auto& v : velden) {
+    g->Add(new wxStaticText(&dlg, wxID_ANY, U(v.label)), 0, wxALIGN_CENTER_VERTICAL);
+    v.ctrl = new wxTextCtrl(&dlg, wxID_ANY, v.waarde);
+    g->Add(v.ctrl, 1, wxEXPAND);
+  }
+  auto* hoofd = new wxBoxSizer(wxVERTICAL);
+  hoofd->Add(g, 1, wxEXPAND | wxALL, 12);
+  hoofd->Add(new wxStaticText(&dlg, wxID_ANY,
+                              U("Vergunningen: plaatsnamen, gescheiden door komma's (bijv. Tilburg).")),
+             0, wxLEFT | wxRIGHT, 12);
+  hoofd->Add(dlg.CreateStdDialogButtonSizer(wxOK | wxCANCEL), 0, wxEXPAND | wxALL, 12);
+  dlg.SetSizerAndFit(hoofd);
+  if (dlg.ShowModal() != wxID_OK) return;
+  auto lees = [](wxTextCtrl* t, double standaard) {
+    wxString s = t->GetValue();
+    s.Replace(",", ".");
+    double v;
+    return s.ToCDouble(&v) && v > 0 ? v : standaard;
+  };
+  m_schip.naam = velden[0].ctrl->GetValue();
+  m_schip.lengte = lees(velden[1].ctrl, m_schip.lengte);
+  m_schip.breedte = lees(velden[2].ctrl, m_schip.breedte);
+  m_schip.hoogte = lees(velden[3].ctrl, m_schip.hoogte);
+  m_schip.diepgang = lees(velden[4].ctrl, m_schip.diepgang);
+  m_schip.kruissnelheid = lees(velden[5].ctrl, m_schip.kruissnelheid);
+  m_schip.vergunningen = wxSplit(velden[6].ctrl->GetValue(), ',');
+  for (auto& v : m_schip.vergunningen) v = v.Strip(wxString::both);
+  BewaarSchip();
+  if (m_paneel) m_paneel->ToonSchip();
+}
+
+bool VaarroutePi::MijnPositie(double* lat, double* lon) const {
+  if (!m_pos_ok) return false;
+  *lat = m_pos_lat;
+  *lon = m_pos_lon;
+  return true;
+}
+
+wxArrayString VaarroutePi::Vaarwegnamen() const {
+  return NetwerkKlaar() ? m_netwerk->Vaarwegnamen() : wxArrayString();
+}
+
+wxString VaarroutePi::Plan(const LL& van, const LL& naar, const std::vector<LL>& via,
+                           const wxArrayString& via_vaarweg, const wxDateTime& start,
+                           const wxDateTime& eind) {
+  if (!NetwerkKlaar()) return U("Het vaarwegnet is nog niet ingelezen.");
+  double dv = 0, dn = 0;
+  m_netwerk->Snap(van, &dv);
+  m_netwerk->Snap(naar, &dn);
+  Reis r = m_netwerk->Plan(van, naar, m_schip, via, via_vaarweg, start.FormatISODate(),
+                           eind.FormatISODate());
+  if (r.routes.empty()) return U("Geen route gevonden tussen deze punten.");
+  r.kruissnelheid = m_schip.kruissnelheid;
+  wxString waarschuwing;
+  if (dv > 1.0 || dn > 1.0)
+    waarschuwing = wxString::Format(U("Let op: %s ligt %.1f km van het vaarwegennet; de dichtstbijzijnde vaarweg is gebruikt."),
+                                    dv > dn ? U("het startpunt") : U("het eindpunt"), std::max(dv, dn));
+  r.naam = r.routes[0].vaarwegen.IsEmpty()
+               ? wxString("Nieuwe reis")
+               : r.routes[0].vaarwegen[0] + U(" → ") + r.routes[0].vaarwegen.Last();
+  m_reis = r;
+  m_reis_geladen = true;
+  m_geselecteerd = -1;
+  if (m_paneel) m_paneel->ToonReis(&m_reis);
+  Herteken();
+  return waarschuwing;
+}
+
+void VaarroutePi::SetCursorLatLon(double lat, double lon) {
+  m_cursor_lat = lat;
+  m_cursor_lon = lon;
+}
+
+void VaarroutePi::OnContextMenuItemCallback(int id) {
+  if (!m_paneel) return;
+  int soort = id == m_menu_start ? 0 : id == m_menu_via ? 1 : id == m_menu_eind ? 2 : -1;
+  if (soort < 0) return;
+  ToonPaneel(true);
+  m_paneel->ZetPlanPunt(soort, m_cursor_lat, m_cursor_lon);
+  Herteken();
 }
 
 bool VaarroutePi::PaneelZichtbaar() const {
@@ -290,32 +466,52 @@ bool VaarroutePi::RenderGLOverlayMultiCanvas(wxGLContext* pcontext, PlugIn_ViewP
   return true;
 }
 
+// Start (groen), via (blauw) en eind (rood) van de planning.
+void VaarroutePi::TekenPlanpunten(piDC& dc, PlugIn_ViewPort* vp) {
+  if (!m_paneel->PlanblokOpen()) return;
+  for (const auto& [soort, ll] : m_paneel->PlanPunten()) {
+    wxPoint p;
+    GetCanvasPixLL(vp, &p, ll.lat, ll.lon);
+    wxColour kleur = soort == 0 ? wxColour(59, 109, 17) : soort == 1 ? wxColour(24, 95, 165)
+                                                                     : wxColour(163, 45, 45);
+    dc.SetPen(wxPen(*wxWHITE, 2));
+    dc.SetBrush(wxBrush(kleur));
+    dc.DrawRectangle(p.x - 7, p.y - 7, 14, 14);
+  }
+}
+
 void VaarroutePi::Teken(piDC& dc, PlugIn_ViewPort* vp, int canvas_ix) {
   if (canvas_ix >= 0 && canvas_ix < 2) {
     m_vp[canvas_ix] = *vp;
     m_vp_ok[canvas_ix] = true;
   }
   if (canvas_ix <= 0) m_schaal = vp->view_scale_ppm;
-  if (!m_reis_geladen || !m_paneel) return;
+  if (!m_paneel) return;
   wxAuiManager* aui = GetFrameAuiManager();
   if (aui && !aui->GetPane(m_paneel).IsShown()) return;  // alleen tekenen als paneel open is
   int ri = m_paneel->GekozenRoute();
-  if (ri < 0 || ri >= (int)m_reis.routes.size()) return;
+  if (!m_reis_geladen || ri < 0 || ri >= (int)m_reis.routes.size()) {
+    TekenPlanpunten(dc, vp);
+    return;
+  }
   const Route& r = m_reis.routes[ri];
 
-  // routelijn
-  std::vector<wxPoint> pts;
-  pts.reserve(r.lijn.size());
-  for (const auto& ll : r.lijn) {
-    wxPoint p;
-    GetCanvasPixLL(vp, &p, ll.first, ll.second);
-    pts.push_back(p);
-  }
-  if (pts.size() > 1) {
-    wxColour kleur = r.Mogelijk() ? wxColour(127, 119, 221) : wxColour(226, 75, 74);
-    dc.SetPen(wxPen(kleur, 4, wxPENSTYLE_SOLID));
+  // routelijnen: de andere routes dun, de gekozen route dik
+  auto lijn = [&](const Route& ro, int dikte, const wxColour& kleur) {
+    std::vector<wxPoint> pts;
+    pts.reserve(ro.lijn.size());
+    for (const auto& ll : ro.lijn) {
+      wxPoint p;
+      GetCanvasPixLL(vp, &p, ll.first, ll.second);
+      pts.push_back(p);
+    }
+    if (pts.size() < 2) return;
+    dc.SetPen(wxPen(kleur, dikte, wxPENSTYLE_SOLID));
     dc.DrawLines((int)pts.size(), pts.data());
-  }
+  };
+  for (int k = 0; k < (int)m_reis.routes.size(); k++)
+    if (k != ri) lijn(m_reis.routes[k], 2, wxColour(170, 165, 225));
+  lijn(r, 4, r.Mogelijk() ? wxColour(127, 119, 221) : wxColour(226, 75, 74));
 
   // objecten
   bool filter = m_paneel->FilterAan();
@@ -342,4 +538,5 @@ void VaarroutePi::Teken(piDC& dc, PlugIn_ViewPort* vp, int canvas_ix) {
       dc.DrawCircle(p.x, p.y, 13);
     }
   }
+  TekenPlanpunten(dc, vp);
 }

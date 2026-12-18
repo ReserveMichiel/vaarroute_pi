@@ -48,6 +48,7 @@ struct Route {
 
 struct Reis {
   wxString naam, start, eind, gemaakt, schip;
+  double kruissnelheid = 6.0;  // knopen, voor de vaartijdschatting
   std::vector<Route> routes;
 
   bool Laad(const wxString& pad, wxString* fout);

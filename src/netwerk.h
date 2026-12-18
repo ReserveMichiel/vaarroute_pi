@@ -1,0 +1,138 @@
+// Vaarroute plugin: vaarwegnetwerk en routeplanner (overgezet uit router.py).
+// License: GPLv3+
+//
+// Graaf: knopen = vaarwegjuncties, kanten = vaarwegvakken. Per vak wordt met de
+// scheepsmaten bekeken of het passeerbaar is (bruggen/openingen, sluiskolken,
+// maximale afmetingen). De planner geeft tot drie verschillende routes.
+#pragma once
+
+#include <map>
+#include <set>
+#include <unordered_map>
+#include <utility>
+#include <vector>
+
+#include <wx/arrstr.h>
+#include <wx/string.h>
+
+#include "reis.h"
+
+struct LL {
+  double lon = 0, lat = 0;
+};
+
+struct Schip {
+  wxString naam = "ReserveV";
+  double lengte = 23.0, breedte = 4.25, hoogte = 3.25, diepgang = 1.10;
+  double marge_hoogte = 0.10, marge_breedte = 0.20;
+  double kruissnelheid = 6.0;  // knopen
+  wxArrayString vergunningen;  // bijv. "Tilburg": ligplaatsvergunning
+};
+
+struct Vak {
+  long id = 0, fairway = 0, start = 0, eind = 0, routeid = 0;
+  double kmb = 0, kme = 0, km = 0;
+  std::vector<LL> lijn;
+};
+
+struct Opening {
+  long id = 0, parent = 0, vak = 0, isrs = 0;
+  wxString naam, type, parenttype, note;
+  double hoogte = -1, breedte = -1;  // < 0: onbekend
+  LL xy;
+};
+
+struct Kunstwerk {  // brug of sluis
+  long id = 0, vak = 0, isrs = 0, bediening = 0;
+  wxString naam, telefoon, plaats, note;
+  double km = 0;
+  bool op_afstand = false;
+  LL xy;
+};
+
+struct Kolk {
+  long id = 0, parent = 0, vak = 0, isrs = 0;
+  wxString naam;
+  double lengte = -1, breedte = -1, deurbreedte = -1;
+};
+
+struct MaxAfmeting {
+  long routeid = 0;
+  double kmb = 0, kme = 0, lengte = -1, breedte = -1, hoogte = -1, diepgang = -1;
+};
+
+struct Sectorvlak {
+  wxString naam, kanaal, post, telefoon;
+  std::vector<std::vector<std::vector<LL>>> polygonen;  // polygoon -> ringen -> punten
+  double minx = 1e9, miny = 1e9, maxx = -1e9, maxy = -1e9;
+};
+
+/// Een brug, sluis of trajectbeperking op een vak, beoordeeld voor een schip.
+struct Punt {
+  enum Soort { BRUG, SLUIS, TRAJECT } soort = BRUG;
+  enum Status { VRIJ, MOET_OPEN, KRAP, ONBEKEND, BLOKKEERT } status = VRIJ;
+  wxString naam, reden, type;
+  double hoogte = -1, breedte = -1;
+  long vak = 0, isrs = 0;
+  LL xy;
+  const Kunstwerk* object = nullptr;
+  std::vector<const Kolk*> kolken;
+  std::vector<const Opening*> openingen;
+};
+
+/// Gevonden route (alleen fysiek, nog zonder stremmingen).
+struct Gevonden {
+  std::vector<long> vakken;
+  std::vector<LL> lijn;
+  std::vector<std::pair<Punt, double>> punten;  // punt + afstand langs de route (km)
+  double km = 0;
+  bool passeerbaar = true;
+};
+
+class Netwerk {
+public:
+  /// Lees alles uit de map met FIS-bestanden. Geeft false bij een fout.
+  bool Laad(const wxString& map, wxString* fout);
+  bool Geladen() const { return !m_vak.empty(); }
+  size_t AantalVakken() const { return m_vak.size(); }
+
+  /// Tot n verschillende routes. via: tussenpunten; via_vaarweg: namen.
+  std::vector<Gevonden> Routes(const LL& van, const LL& naar, const Schip& s,
+                               const std::vector<LL>& via, const wxArrayString& via_vaarweg,
+                               int n = 3, bool filter = true) const;
+
+  /// Volledige planning als Reis (zoals de plugin hem toont).
+  Reis Plan(const LL& van, const LL& naar, const Schip& s, const std::vector<LL>& via,
+            const wxArrayString& via_vaarweg, const wxString& start, const wxString& eind) const;
+
+  /// Namen van alle vaarwegen (voor aanvullen bij 'via').
+  wxArrayString Vaarwegnamen() const;
+  /// Dichtstbijzijnde knoop die in het netwerk zit, met afstand (km).
+  long Snap(const LL& p, double* afstand = nullptr) const;
+  wxString Vaarwegnaam(long vak) const;
+
+private:
+  void Beoordeel(const Vak& v, const Schip& s, bool* ok, std::vector<Punt>* punten) const;
+  std::vector<std::pair<long, long>> Dijkstra(long a, long b, const std::set<long>& toegestaan,
+                                              const std::unordered_map<long, double>& straf,
+                                              const std::unordered_map<long, double>& extra) const;
+  std::unordered_map<long, double> Afstanden(long a, const std::set<long>& toegestaan) const;
+  std::set<long> VaarwegVakken(const wxString& naam) const;
+  long ViaKnoop(long a, const wxString& naam, const std::set<long>& toegestaan) const;
+  std::vector<Sector> SectorenLangs(const std::vector<LL>& lijn) const;
+  void ObjectKaart(const Punt& p, Object* o) const;
+
+  std::unordered_map<long, Vak> m_vak;
+  std::unordered_map<long, std::vector<std::pair<long, long>>> m_adj;  // knoop -> (buur, vak)
+  std::unordered_map<long, LL> m_knoop;
+  std::unordered_map<long, std::map<long, Kunstwerk>> m_bruggen;  // vak -> id -> brug
+  std::unordered_map<long, std::map<std::pair<wxString, long>, std::vector<Opening>>> m_openingen;
+  std::unordered_map<long, std::map<long, Kunstwerk>> m_sluizen;
+  std::unordered_map<long, std::vector<Kolk>> m_kolken;
+  std::unordered_map<long, std::vector<MaxAfmeting>> m_maxdim;  // routeid
+  std::unordered_map<long, wxString> m_vaarwegen;               // fairwayid -> naam
+  std::unordered_map<long, wxArrayString> m_vhf;                // parentid -> kanalen
+  std::vector<Sectorvlak> m_sectoren;
+};
+
+double Haversine(const LL& a, const LL& b);

@@ -8,7 +8,7 @@ set(OCPN_BETA_REPO "opencpn/vaarroute-beta" CACHE STRING "Default repository for
 set(OCPN_RELEASE_REPO "opencpn/vaarroute-prod" CACHE STRING "Default repository for tagged builds")
 
 set(PKG_NAME vaarroute_pi)
-set(PKG_VERSION 0.2.0) # Major.Minor.Patch
+set(PKG_VERSION 0.3.0) # Major.Minor.Patch
 set(PKG_PRERELEASE "")
 
 set(DISPLAY_NAME Vaarroute)     # Dialogs, installer artifacts, ...
@@ -37,6 +37,8 @@ set(SRC
     src/icoon.cpp
     src/gegevens.h
     src/gegevens.cpp
+    src/netwerk.h
+    src/netwerk.cpp
 )
 
 set(PKG_API_LIB api-18)  # OpenCPN 5.8 en nieuwer
