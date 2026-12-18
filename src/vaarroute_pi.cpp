@@ -68,8 +68,12 @@ int VaarroutePi::Init() {
                                   "Vaarroute", "Routepaneel tonen of verbergen", nullptr,
                                   -1, 0, this);
 
-  m_paneel = new RoutePaneel(GetOCPNCanvasWindow(), this);
+  // Het paneel moet een kind zijn van het hoofdvenster dat de AUI-manager
+  // beheert, niet van het kaartvenster (dat tekent er anders overheen).
   wxAuiManager* aui = GetFrameAuiManager();
+  wxWindow* ouder = aui && aui->GetManagedWindow() ? aui->GetManagedWindow()
+                                                   : GetOCPNCanvasWindow()->GetParent();
+  m_paneel = new RoutePaneel(ouder, this);
   if (aui) {
     aui->AddPane(m_paneel, wxAuiPaneInfo()
                                .Name(PANEEL_NAAM)
