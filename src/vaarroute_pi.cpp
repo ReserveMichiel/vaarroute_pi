@@ -147,6 +147,7 @@ bool VaarroutePi::DeInit() {
   }
   wxAuiManager* aui = GetFrameAuiManager();
   if (m_paneel) {
+    m_paneel->Afsluiten();  // eerst loskoppelen, dan pas weggooien
     if (aui) {
       aui->DetachPane(m_paneel);
       aui->Update();

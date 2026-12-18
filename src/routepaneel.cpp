@@ -226,7 +226,31 @@ RoutePaneel::RoutePaneel(wxWindow* ouder, VaarroutePi* plugin)
   Bind(wxEVT_SIZE, &RoutePaneel::OnGrootte, this);
 }
 
-RoutePaneel::~RoutePaneel() { delete m_iconen; }
+RoutePaneel::~RoutePaneel() {
+  Afsluiten();
+  delete m_iconen;
+}
+
+void RoutePaneel::Afsluiten() {
+  if (m_dicht) return;
+  m_dicht = true;
+  m_bezig = true;
+  m_reis = nullptr;
+  m_timer.Stop();
+  DeletePendingEvents();
+  Unbind(wxEVT_TIMER, &RoutePaneel::OnTimer, this);
+  Unbind(wxEVT_SIZE, &RoutePaneel::OnGrootte, this);
+  // Bij het weggooien van een boom stuurt Windows nog selectie- en
+  // dichtklapmeldingen; die mogen niet meer bij dit paneel aankomen.
+  for (auto* b : {m_gep, m_act, m_boom}) {
+    if (!b) continue;
+    b->Unbind(wxEVT_TREE_SEL_CHANGED, &RoutePaneel::OnSelectie, this);
+    b->Unbind(wxEVT_TREE_ITEM_EXPANDED, &RoutePaneel::OnOpenDicht, this);
+    b->Unbind(wxEVT_TREE_ITEM_COLLAPSED, &RoutePaneel::OnOpenDicht, this);
+    b->DeleteAllItems();
+    b->SetImageList(nullptr);
+  }
+}
 
 wxTreeCtrl* RoutePaneel::MaakBoom(int id) {
   auto* boom = new wxTreeCtrl(this, id, wxDefaultPosition, wxDefaultSize,
@@ -612,6 +636,7 @@ int RoutePaneel::ZichtbareRegels(wxTreeCtrl* boom, wxTreeItemId item) const {
 
 // De kleine lijsten zo hoog maken als hun inhoud (met een maximum).
 void RoutePaneel::PasHoogtesAan() {
+  if (m_dicht) return;
   int totaal = GetClientSize().GetHeight();
   auto pas = [&](wxTreeCtrl* boom, double max_deel) {
     int regel = boom->GetCharHeight() + FromDIP(7);
@@ -660,7 +685,7 @@ void RoutePaneel::ZetPositie(double km, double sog_kn, bool op_route) {
 // Gebeurtenissen
 
 void RoutePaneel::OnOpenDicht(wxTreeEvent& ev) {
-  if (m_bezig) return;
+  if (m_bezig || m_dicht) return;
   auto* boom = dynamic_cast<wxTreeCtrl*>(ev.GetEventObject());
   ItemData* d = boom ? Data(boom, ev.GetItem()) : nullptr;
   if (!d) return;
@@ -681,6 +706,7 @@ void RoutePaneel::OnOpenDicht(wxTreeEvent& ev) {
 
 void RoutePaneel::OnGrootte(wxSizeEvent& ev) {
   ev.Skip();
+  if (m_dicht) return;
   int b = GetClientSize().GetWidth();
   if (std::abs(b - m_breedte) > FromDIP(12))
     m_timer.StartOnce(250);
@@ -689,6 +715,7 @@ void RoutePaneel::OnGrootte(wxSizeEvent& ev) {
 }
 
 void RoutePaneel::OnTimer(wxTimerEvent&) {
+  if (m_dicht) return;
   m_breedte = GetClientSize().GetWidth();
   VulKop();
   Bouw();
@@ -978,7 +1005,7 @@ void RoutePaneel::SelecteerObject(int index) {
 }
 
 void RoutePaneel::OnSelectie(wxTreeEvent& ev) {
-  if (m_bezig || !m_reis) return;  // niet springen tijdens het opbouwen
+  if (m_bezig || m_dicht || !m_reis) return;  // niet springen tijdens het opbouwen
   auto* boom = dynamic_cast<wxTreeCtrl*>(ev.GetEventObject());
   ItemData* d = boom ? Data(boom, ev.GetItem()) : nullptr;
   if (!d || d->index < 0) return;

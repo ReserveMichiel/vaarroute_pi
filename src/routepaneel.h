@@ -42,6 +42,9 @@ public:
   ~RoutePaneel() override;
 
   void ToonReis(const Reis* reis);
+  /// Voor het afsluiten: alle gebeurtenissen loskoppelen en de lijsten leegmaken,
+  /// zodat er tijdens het opruimen niets meer naar de plugin wordt doorgegeven.
+  void Afsluiten();
   /// Nieuwe scheepspositie: km langs de route en snelheid (kn).
   void ZetPositie(double km, double sog_kn, bool op_route);
 
@@ -121,6 +124,7 @@ private:
   int m_eerstvolgend = -1;
   wxLongLong m_laatst_bijgewerkt = 0;
   bool m_bezig = false;  // tijdens opbouwen geen open/dicht-gebeurtenissen verwerken
+  bool m_dicht = false;  // afgesloten: niets meer doen
 
   wxStaticText* m_titel;
   wxStaticText* m_info;
