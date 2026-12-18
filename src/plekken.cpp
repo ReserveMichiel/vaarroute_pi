@@ -1,0 +1,304 @@
+// Vaarroute plugin: eigen plekken.
+// License: GPLv3+
+#include "plekken.h"
+
+#include <algorithm>
+
+#include <wx/ffile.h>
+#include <wx/listctrl.h>
+#include <wx/filename.h>
+
+#include <wx/jsonreader.h>
+#include <wx/jsonwriter.h>
+
+namespace {
+wxString U(const char* s) { return wxString::FromUTF8(s); }
+
+wxString Getal(double v, int d) {
+  wxString t = wxString::FromCDouble(v, d);
+  t.Replace(".", ",");
+  return t;
+}
+}  // namespace
+
+wxString Plek::Groep() const {
+  wxString g = naam.BeforeFirst('(').Strip(wxString::both);
+  return g.IsEmpty() ? naam : g;
+}
+
+const wxArrayString& Plekken::Soorten() {
+  static wxArrayString s;
+  if (s.IsEmpty())
+    for (const char* x : {"ligplaats", "passantenhaven", "droogvalplek", "ankerplek", "anders"})
+      s.Add(x);
+  return s;
+}
+
+wxColour Plekken::Kleur(const wxString& soort) {
+  if (soort == "ligplaats") return wxColour(24, 95, 165);
+  if (soort == "passantenhaven") return wxColour(59, 140, 60);
+  if (soort == "droogvalplek") return wxColour(196, 150, 60);
+  if (soort == "ankerplek") return wxColour(40, 60, 110);
+  return wxColour(120, 120, 120);
+}
+
+wxString Plekken::Letter(const wxString& soort) {
+  if (soort == "ligplaats") return "L";
+  if (soort == "passantenhaven") return "P";
+  if (soort == "droogvalplek") return "D";
+  if (soort == "ankerplek") return "A";
+  return "";
+}
+
+bool Plekken::Laad() {
+  m_plekken.clear();
+  if (!wxFileExists(m_bestand)) return true;
+  wxFFile f(m_bestand, "rb");
+  wxString tekst;
+  if (!f.IsOpened() || !f.ReadAll(&tekst, wxConvUTF8)) return false;
+  wxJSONReader lezer;
+  wxJSONValue j;
+  if (lezer.Parse(tekst, &j) > 0) return false;
+  if (j["opkaart"].IsBool()) m_op_kaart = j["opkaart"].AsBool();
+  wxJSONValue lijst = j["plekken"];
+  for (int i = 0; i < lijst.Size(); i++) {
+    wxJSONValue x = lijst[i];
+    Plek p;
+    p.naam = x["naam"].AsString();
+    p.soort = x["soort"].IsString() ? x["soort"].AsString() : wxString("anders");
+    p.notitie = x["notitie"].IsString() ? x["notitie"].AsString() : wxString();
+    p.telefoon = x["telefoon"].IsString() ? x["telefoon"].AsString() : wxString();
+    p.gebruikt = x["gebruikt"].IsString() ? x["gebruikt"].AsString() : wxString();
+    p.lat = x["lat"].AsDouble();
+    p.lon = x["lon"].AsDouble();
+    if (!p.naam.IsEmpty()) m_plekken.push_back(p);
+  }
+  return true;
+}
+
+bool Plekken::Bewaar() const {
+  wxJSONValue j;
+  j["opkaart"] = m_op_kaart;
+  wxJSONValue lijst;
+  lijst.SetType(wxJSONTYPE_ARRAY);
+  for (const auto& p : m_plekken) {
+    wxJSONValue x;
+    x["naam"] = p.naam;
+    x["soort"] = p.soort;
+    x["notitie"] = p.notitie;
+    x["telefoon"] = p.telefoon;
+    x["gebruikt"] = p.gebruikt;
+    x["lat"] = p.lat;
+    x["lon"] = p.lon;
+    lijst.Append(x);
+  }
+  j["plekken"] = lijst;
+  wxString tekst;
+  wxJSONWriter schrijver(wxJSONWRITER_STYLED);
+  schrijver.Write(j, tekst);
+  wxFileName::Mkdir(wxFileName(m_bestand).GetPath(), wxS_DIR_DEFAULT, wxPATH_MKDIR_FULL);
+  wxString tijdelijk = m_bestand + ".nieuw";
+  {
+    wxFFile f(tijdelijk, "wb");
+    if (!f.IsOpened() || !f.Write(tekst, wxConvUTF8)) return false;
+  }
+  return wxRenameFile(tijdelijk, m_bestand, true);
+}
+
+int Plekken::Voeg(const Plek& p) {
+  m_plekken.push_back(p);
+  return (int)m_plekken.size() - 1;
+}
+
+void Plekken::Verwijder(size_t i) {
+  if (i < m_plekken.size()) m_plekken.erase(m_plekken.begin() + i);
+}
+
+void Plekken::Gebruikt(size_t i) {
+  if (i < m_plekken.size()) m_plekken[i].gebruikt = wxDateTime::Now().FormatISOCombined();
+}
+
+std::vector<int> Plekken::Zoek(const wxString& tekst) const {
+  std::vector<int> uit;
+  wxArrayString woorden = wxSplit(tekst.Lower().Strip(wxString::both), ' ');
+  for (int i = 0; i < (int)m_plekken.size(); i++) {
+    const Plek& p = m_plekken[i];
+    wxString alles = (p.naam + " " + p.soort + " " + p.notitie).Lower();
+    bool past = true;
+    for (const auto& w : woorden)
+      if (!w.IsEmpty() && !alles.Contains(w)) past = false;
+    if (past) uit.push_back(i);
+  }
+  bool leeg = tekst.Strip(wxString::both).IsEmpty();
+  std::sort(uit.begin(), uit.end(), [&](int a, int b) {
+    const Plek &x = m_plekken[a], &y = m_plekken[b];
+    if (leeg && x.gebruikt != y.gebruikt) return x.gebruikt > y.gebruikt;
+    return x.naam.CmpNoCase(y.naam) < 0;
+  });
+  return uit;
+}
+
+// ---------------------------------------------------------------------------
+
+bool BewerkPlek(wxWindow* ouder, Plek* p, bool nieuw) {
+  wxDialog dlg(ouder, wxID_ANY, nieuw ? U("Bewaar als plek") : U("Plek wijzigen"));
+  auto* g = new wxFlexGridSizer(2, 6, 10);
+  g->AddGrowableCol(1);
+  auto label = [&](const wxString& t) {
+    g->Add(new wxStaticText(&dlg, wxID_ANY, t), 0, wxALIGN_CENTER_VERTICAL);
+  };
+  label("Naam");
+  auto* naam = new wxTextCtrl(&dlg, wxID_ANY, p->naam, wxDefaultPosition, wxSize(320, -1));
+  naam->SetHint("bijv. Leiden (historische haven)");
+  g->Add(naam, 1, wxEXPAND);
+  label("Soort");
+  auto* soort = new wxChoice(&dlg, wxID_ANY, wxDefaultPosition, wxDefaultSize, Plekken::Soorten());
+  int s = Plekken::Soorten().Index(p->soort);
+  soort->SetSelection(s == wxNOT_FOUND ? (int)Plekken::Soorten().size() - 1 : s);
+  g->Add(soort, 0);
+  label("Notitie");
+  auto* notitie = new wxTextCtrl(&dlg, wxID_ANY, p->notitie, wxDefaultPosition,
+                                 wxSize(320, 70), wxTE_MULTILINE);
+  notitie->SetHint("bijv. bellen havenmeester; schepencarrousel mag");
+  g->Add(notitie, 1, wxEXPAND);
+  label("Telefoon");
+  auto* tel = new wxTextCtrl(&dlg, wxID_ANY, p->telefoon);
+  g->Add(tel, 1, wxEXPAND);
+  label("Positie");
+  g->Add(new wxStaticText(&dlg, wxID_ANY,
+                          wxString::Format(U("%.5f° N  %.5f° O"), p->lat, p->lon)),
+         0, wxALIGN_CENTER_VERTICAL);
+
+  auto* hoofd = new wxBoxSizer(wxVERTICAL);
+  hoofd->Add(g, 1, wxEXPAND | wxALL, 12);
+  auto* uitleg = new wxStaticText(
+      &dlg, wxID_ANY, U("Tip: wat vóór de haakjes staat (\"Leiden\") groepeert plekken in de lijst."));
+  uitleg->SetForegroundColour(wxSystemSettings::GetColour(wxSYS_COLOUR_GRAYTEXT));
+  hoofd->Add(uitleg, 0, wxLEFT | wxRIGHT, 12);
+  hoofd->Add(dlg.CreateStdDialogButtonSizer(wxOK | wxCANCEL), 0, wxEXPAND | wxALL, 12);
+  dlg.SetSizerAndFit(hoofd);
+  naam->SetFocus();
+  while (dlg.ShowModal() == wxID_OK) {
+    wxString n = naam->GetValue().Strip(wxString::both);
+    if (n.IsEmpty()) {
+      wxMessageBox("Geef de plek een naam.", "Vaarroute", wxOK | wxICON_INFORMATION, &dlg);
+      continue;
+    }
+    p->naam = n;
+    p->soort = Plekken::Soorten()[soort->GetSelection()];
+    p->notitie = notitie->GetValue().Strip(wxString::both);
+    p->telefoon = tel->GetValue().Strip(wxString::both);
+    return true;
+  }
+  return false;
+}
+
+int PlekkenVenster(wxWindow* ouder, Plekken* plekken, bool kiezen, const wxString& titel,
+                   std::function<void()> gewijzigd, std::function<void(const Plek&)> toon) {
+  wxDialog dlg(ouder, wxID_ANY, titel, wxDefaultPosition, wxSize(520, 520),
+               wxDEFAULT_DIALOG_STYLE | wxRESIZE_BORDER);
+  auto* hoofd = new wxBoxSizer(wxVERTICAL);
+  auto* zoek = new wxTextCtrl(&dlg, wxID_ANY, "", wxDefaultPosition, wxDefaultSize,
+                              wxTE_PROCESS_ENTER);
+  zoek->SetHint("zoek op naam, soort of notitie, bijv. leiden of droog");
+  hoofd->Add(zoek, 0, wxEXPAND | wxALL, 10);
+  auto* lijst = new wxListCtrl(&dlg, wxID_ANY, wxDefaultPosition, wxDefaultSize,
+                               wxLC_REPORT | wxLC_SINGLE_SEL);
+  lijst->AppendColumn("Naam", wxLIST_FORMAT_LEFT, 260);
+  lijst->AppendColumn("Soort", wxLIST_FORMAT_LEFT, 110);
+  lijst->AppendColumn("Notitie", wxLIST_FORMAT_LEFT, 200);
+  hoofd->Add(lijst, 1, wxEXPAND | wxLEFT | wxRIGHT, 10);
+  auto* leeg = new wxStaticText(&dlg, wxID_ANY,
+                                U("Nog geen plekken. Bewaar een plek met rechts klikken op de "
+                                  "kaart → ‘Vaarroute: bewaar als plek…’."));
+  leeg->SetForegroundColour(wxSystemSettings::GetColour(wxSYS_COLOUR_GRAYTEXT));
+  hoofd->Add(leeg, 0, wxEXPAND | wxALL, 10);
+  auto* opkaart = new wxCheckBox(&dlg, wxID_ANY, "Plekken op de kaart tonen");
+  opkaart->SetValue(plekken->OpKaart());
+  hoofd->Add(opkaart, 0, wxLEFT | wxRIGHT | wxTOP, 10);
+
+  auto* knoppen = new wxBoxSizer(wxHORIZONTAL);
+  auto* wijzig = new wxButton(&dlg, wxID_ANY, "Wijzig");
+  auto* weg = new wxButton(&dlg, wxID_ANY, "Verwijder");
+  auto* kaart = new wxButton(&dlg, wxID_ANY, "Toon op kaart");
+  knoppen->Add(wijzig, 0, wxRIGHT, 6);
+  knoppen->Add(weg, 0, wxRIGHT, 6);
+  knoppen->Add(kaart, 0, wxRIGHT, 6);
+  knoppen->AddStretchSpacer();
+  wxButton* kies = nullptr;
+  if (kiezen) {
+    kies = new wxButton(&dlg, wxID_OK, "Kies");
+    knoppen->Add(kies, 0, wxRIGHT, 6);
+  }
+  knoppen->Add(new wxButton(&dlg, wxID_CANCEL, kiezen ? "Annuleer" : "Sluit"), 0);
+  hoofd->Add(knoppen, 0, wxEXPAND | wxALL, 10);
+  dlg.SetSizer(hoofd);
+
+  std::vector<int> getoond;
+  auto vul = [&]() {
+    lijst->DeleteAllItems();
+    getoond = plekken->Zoek(zoek->GetValue());
+    for (size_t r = 0; r < getoond.size(); r++) {
+      const Plek& p = plekken->Alle()[getoond[r]];
+      long id = lijst->InsertItem((long)r, p.naam);
+      lijst->SetItem(id, 1, p.soort);
+      wxString n = p.notitie;
+      n.Replace("\n", " ");
+      lijst->SetItem(id, 2, n);
+    }
+    if (!getoond.empty()) lijst->SetItemState(0, wxLIST_STATE_SELECTED, wxLIST_STATE_SELECTED);
+    leeg->Show(plekken->size() == 0);
+    dlg.Layout();
+  };
+  auto gekozen = [&]() -> int {
+    long r = lijst->GetNextItem(-1, wxLIST_NEXT_ALL, wxLIST_STATE_SELECTED);
+    return r >= 0 && r < (long)getoond.size() ? getoond[r] : -1;
+  };
+  auto bewaar = [&]() {
+    plekken->Bewaar();
+    if (gewijzigd) gewijzigd();
+  };
+  zoek->Bind(wxEVT_TEXT, [&](wxCommandEvent&) { vul(); });
+  zoek->Bind(wxEVT_TEXT_ENTER, [&](wxCommandEvent&) {
+    if (kiezen && gekozen() >= 0) dlg.EndModal(wxID_OK);
+  });
+  lijst->Bind(wxEVT_LIST_ITEM_ACTIVATED, [&](wxListEvent&) {
+    if (kiezen)
+      dlg.EndModal(wxID_OK);
+    else {
+      wxCommandEvent e(wxEVT_BUTTON, wijzig->GetId());
+      wijzig->GetEventHandler()->ProcessEvent(e);
+    }
+  });
+  wijzig->Bind(wxEVT_BUTTON, [&](wxCommandEvent&) {
+    int i = gekozen();
+    if (i < 0) return;
+    Plek p = plekken->Alle()[i];
+    if (!BewerkPlek(&dlg, &p, false)) return;
+    (*plekken)[i] = p;
+    bewaar();
+    vul();
+  });
+  weg->Bind(wxEVT_BUTTON, [&](wxCommandEvent&) {
+    int i = gekozen();
+    if (i < 0) return;
+    if (wxMessageBox(U("Plek ‘") + plekken->Alle()[i].naam + U("’ verwijderen?"), "Vaarroute",
+                     wxYES_NO | wxNO_DEFAULT | wxICON_QUESTION, &dlg) != wxYES)
+      return;
+    plekken->Verwijder(i);
+    bewaar();
+    vul();
+  });
+  kaart->Bind(wxEVT_BUTTON, [&](wxCommandEvent&) {
+    int i = gekozen();
+    if (i >= 0 && toon) toon(plekken->Alle()[i]);
+  });
+  opkaart->Bind(wxEVT_CHECKBOX, [&](wxCommandEvent&) {
+    plekken->ZetOpKaart(opkaart->GetValue());
+    bewaar();
+  });
+  vul();
+  zoek->SetFocus();
+  if (dlg.ShowModal() == wxID_OK) return gekozen();
+  return -1;
+}

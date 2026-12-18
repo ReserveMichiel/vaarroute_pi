@@ -14,8 +14,10 @@
 #include "netwerk.h"
 
 #include "reis.h"
+#include "plekken.h"
 
 class VaarroutePi;
+class Legenda;
 
 // kleuren van de bolletjes (lijst en kaart)
 const wxColour KLEUR_ACTIE(226, 75, 74);     // actie nodig, blokkeert
@@ -33,7 +35,7 @@ wxString SnelheidEenheid();
 ///  - Gepasseerde objecten: een balk die meegroeit als hij open is;
 ///  - Actueel: een vast kader met de marifoonsector en de eerstvolgende
 ///    objecten, altijd zichtbaar en zo hoog als de inhoud;
-///  - de rest (Rest van de route, Actie nodig, Goed om te weten), die scrolt.
+///  - de rest van de route, die scrolt; met een legenda die ook filtert.
 /// Open/dicht wordt bijgehouden via de klik-gebeurtenissen, zodat het bijwerken
 /// van afstanden niets openklapt wat de gebruiker heeft dichtgeklapt.
 class RoutePaneel : public wxPanel {
@@ -55,6 +57,9 @@ public:
   double PositieKm() const { return m_km; }
   /// Selecteer een object in de lijst (na een klik op de kaart), zonder openklappen.
   void SelecteerObject(int index);
+  /// Selecteer een marifoonsector in de lijst (na een klik op de kaart).
+  void SelecteerSector(int index);
+  int GekozenSector() const { return m_gekozen_sector; }
   /// Statusregel van de vaarweggegevens; bezig=true toont een lopende actie.
   void ZetGegevensStatus(const wxString& tekst, bool bezig);
 
@@ -101,6 +106,7 @@ private:
   struct PlanPunt {
     bool gps = false, gezet = false, eigen = false;  // eigen: GPS-positie op moment van invullen
     LL p;
+    wxString naam;  // opgeslagen plek
   };
   void BouwPlanblok(wxSizer* hoofd);
   void VulPlanblok();
@@ -115,6 +121,10 @@ private:
   void OnOpenDicht(wxTreeEvent&);
   void OnGrootte(wxSizeEvent&);
   void OnTimer(wxTimerEvent&);
+  void KiesPlek(int soort);
+  void WerkLegendaBij();
+  /// 0 actie nodig, 1 kruiphoogte, 2 goed om te weten, 3 brug/sluis, -1 vrij
+  static int Categorie(const Object& o);
 
   VaarroutePi* m_plugin;
   const Reis* m_reis = nullptr;
@@ -131,6 +141,9 @@ private:
   wxChoice* m_keuze;
   wxStaticText* m_redenen;
   wxCheckBox* m_filter;
+  Legenda* m_legenda = nullptr;
+  int m_soort_filter = -1;  // legenda: alleen deze categorie tonen
+  int m_gekozen_sector = -1;
   wxStaticText* m_actueel_kop;
   wxTreeCtrl* m_gep;
   wxTreeCtrl* m_act;
@@ -141,7 +154,7 @@ private:
 
   // wat de gebruiker open heeft staan
   bool m_gep_open = false;
-  bool m_deel_open[3] = {false, true, true};  // rest, actie nodig, goed om te weten
+  bool m_deel_open[3] = {true, true, true};  // [0]: rest van de route
   std::set<int> m_open_objecten;              // per lijst apart bijgehouden
   std::set<int> m_open_act;
   std::set<int> m_open_sector;

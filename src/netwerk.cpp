@@ -1241,6 +1241,15 @@ Reis Netwerk::Plan(const LL& van, const LL& naar, const Schip& s, const std::vec
     if (totaal > 0)
       for (auto& k : r.lijn_km) k *= r.km / totaal;
     r.marifoon = SectorenLangs(g.lijn);
+    {  // zelfde schaal als de objecten (km langs het vaarwegnet)
+      double vol = 0;
+      for (size_t i = 1; i < g.lijn.size(); i++) vol += Haversine(g.lijn[i - 1], g.lijn[i]);
+      if (vol > 0)
+        for (auto& m : r.marifoon) {
+          m.van_km *= r.km / vol;
+          m.tot_km *= r.km / vol;
+        }
+    }
 
     int redenen = 0, meer = 0;
     std::set<std::pair<wxString, long>> gezien;

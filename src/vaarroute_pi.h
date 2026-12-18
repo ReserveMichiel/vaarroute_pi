@@ -12,6 +12,7 @@
 
 #include "netwerk.h"
 #include "reis.h"
+#include "plekken.h"
 
 class RoutePaneel;
 class Gegevens;
@@ -66,6 +67,13 @@ public:
   const Schip& HuidigSchip() const { return m_schip; }
   void BewerkSchip();
   bool MijnPositie(double* lat, double* lon) const;
+
+  // plekken
+  /// Venster met plekken om er een te kiezen; true als er een gekozen is.
+  bool KiesPlek(const wxString& titel, Plek* uit);
+  /// Nieuwe plek op deze positie; naam krijgt de gekozen naam.
+  bool BewaarPlek(double lat, double lon, wxString* naam);
+  void BeheerPlekken();
   wxArrayString Vaarwegnamen() const;
   /// Plan een reis en toon hem. Geeft een foutmelding terug, of leeg.
   wxString Plan(const LL& van, const LL& naar, const std::vector<LL>& via,
@@ -76,6 +84,10 @@ private:
   void Teken(piDC& dc, PlugIn_ViewPort* vp, int canvas_ix);
   bool PaneelZichtbaar() const;
   void TekenPlanpunten(piDC& dc, PlugIn_ViewPort* vp);
+  void TekenPlekken(piDC& dc, PlugIn_ViewPort* vp);
+  void TekenSectoren(piDC& dc, PlugIn_ViewPort* vp, const Route& r, bool labels);
+  /// Sector waarvan de band op de kaart binnen een paar beeldpunten van p ligt, of -1.
+  int SectorBij(const wxPoint& p, int canvas) const;
   void ToonPaneel(bool tonen);
   void LaadNetwerk();
   void LeesSchip();
@@ -100,6 +112,7 @@ private:
   double m_pos_lat = 0, m_pos_lon = 0;
   bool m_pos_ok = false;
   wxLongLong m_pos_tijd = 0;  // ms; een positie ouder dan een minuut telt niet
-  int m_menu_start = -1, m_menu_via = -1, m_menu_eind = -1;
+  int m_menu_start = -1, m_menu_via = -1, m_menu_eind = -1, m_menu_plek = -1;
+  std::unique_ptr<Plekken> m_plekken;
   wxTimer m_start_timer;
 };

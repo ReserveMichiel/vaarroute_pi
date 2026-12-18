@@ -44,6 +44,10 @@ struct Route {
   /// Afstand langs de route (km) van het punt op de lijn dat het dichtst bij
   /// lat/lon ligt. afstand_lijn_km krijgt de afstand tot die lijn.
   double KmLangsRoute(double lat, double lon, double* afstand_lijn_km) const;
+  /// Punt (lat, lon) op de lijn op afstand km langs de route.
+  std::pair<double, double> PuntOpKm(double km) const;
+  /// Het stuk lijn tussen twee afstanden langs de route (lat, lon).
+  std::vector<std::pair<double, double>> Stuk(double van_km, double tot_km) const;
 };
 
 struct Reis {

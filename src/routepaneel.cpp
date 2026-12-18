@@ -7,6 +7,7 @@
 #include <cmath>
 
 #include <wx/filedlg.h>
+#include <wx/dcbuffer.h>
 #ifdef __WXMSW__
 #include <wx/msw/wrapwin.h>
 #include <commctrl.h>
@@ -18,7 +19,27 @@
 
 namespace {
 
-enum Icoon { IC_ROOD, IC_ORANJE, IC_PAARS, IC_GRIJS, IC_BLAUW, IC_LEEG, IC_TEAL };
+enum Icoon { IC_ROOD, IC_ORANJE, IC_PAARS, IC_GRIJS, IC_BLAUW, IC_LEEG, IC_TEAL, IC_SECTOR };
+
+const wxColour SECTOR_BLAUW(24, 95, 165);
+
+/// Icoon voor een stuk vaarweg (marifoonsector): |—|
+wxBitmap Streepje(const wxColour& kleur, int maat) {
+  wxBitmap bmp(maat, maat, 32);
+  wxMemoryDC dc(bmp);
+  dc.SetBackground(*wxWHITE_BRUSH);
+  dc.Clear();
+  int dik = std::max(2, maat / 7);
+  dc.SetPen(wxPen(kleur, dik));
+  int m = maat / 2, a = 2, b = maat - 3, h = maat / 4;
+  dc.DrawLine(a, m, b, m);
+  dc.DrawLine(a, m - h, a, m + h + 1);
+  dc.DrawLine(b, m - h, b, m + h + 1);
+  dc.SelectObject(wxNullBitmap);
+  wxImage img = bmp.ConvertToImage();
+  img.SetMaskColour(255, 255, 255);
+  return wxBitmap(img);
+}
 
 wxBitmap Bolletje(const wxColour& kleur, int maat) {
   wxBitmap bmp(maat, maat, 32);
@@ -50,7 +71,8 @@ ItemData* Data(wxTreeCtrl* boom, wxTreeItemId item) {
 }
 
 enum { ID_ROUTE = wxID_HIGHEST + 300, ID_FILTER, ID_LAAD, ID_NAAR_ROUTE, ID_GEP, ID_ACT, ID_BOOM,
-       ID_BIJWERKEN, ID_PLANKNOP, ID_PLAN, ID_SCHIP, ID_GPS, ID_VIA_WEG, ID_VAARWEG_PLUS };
+       ID_BIJWERKEN, ID_PLANKNOP, ID_PLAN, ID_SCHIP, ID_GPS, ID_VIA_WEG, ID_VAARWEG_PLUS,
+       ID_VAN_PLEK, ID_NAAR_PLEK, ID_NAAR_BEWAAR, ID_VIA_PLEK, ID_PLEKKEN };
 
 const char* MAANDEN[12] = {"januari", "februari", "maart",     "april",   "mei",      "juni",
                            "juli",    "augustus", "september", "oktober", "november", "december"};
@@ -71,6 +93,97 @@ const wxColour EERST_ACHTERGROND(214, 232, 250);
 const wxColour GEKOZEN_ACHTERGROND(228, 222, 255);
 
 }  // namespace
+
+/// Legenda onder de lijst: "● actie 10 · ● kruiphoogte 7 · ..."; klikken filtert.
+class Legenda : public wxWindow {
+public:
+  Legenda(wxWindow* ouder, std::function<void(int)> klik)
+      : wxWindow(ouder, wxID_ANY), m_klik(std::move(klik)) {
+    SetBackgroundStyle(wxBG_STYLE_PAINT);
+    Bind(wxEVT_PAINT, &Legenda::OnPaint, this);
+    Bind(wxEVT_LEFT_DOWN, &Legenda::OnKlik, this);
+    Bind(wxEVT_SIZE, [this](wxSizeEvent& e) {
+      e.Skip();
+      Herschik();
+    });
+    SetCursor(wxCursor(wxCURSOR_HAND));
+    SetToolTip(U("Klik om alleen deze soort te tonen; nog eens klikken toont alles."));
+  }
+  void Zet(const int aantal[4], int actief) {
+    for (int i = 0; i < 4; i++) m_aantal[i] = aantal[i];
+    m_actief = actief;
+    Herschik();
+    Refresh();
+  }
+
+private:
+  wxString Tekst(int i) const {
+    static const char* N[4] = {"actie", "kruiphoogte", "goed om te weten", "brug/sluis"};
+    return wxString::Format("%s %d", U(N[i]), m_aantal[i]);
+  }
+  wxColour Kleur(int i) const {
+    static const wxColour K[4] = {KLEUR_ACTIE, KLEUR_KRUIP, KLEUR_WETEN, KLEUR_OBJECT};
+    return K[i];
+  }
+  // posities berekenen; over meerdere regels als het niet past
+  void Herschik() {
+    wxClientDC dc(this);
+    dc.SetFont(GetFont());
+    int breed = std::max(FromDIP(100), GetClientSize().GetWidth());
+    int h = dc.GetCharHeight() + FromDIP(6), x = 0, y = 0, stip = dc.GetCharHeight() * 2 / 3;
+    for (int i = 0; i < 4; i++) {
+      wxSize t = dc.GetTextExtent(Tekst(i));
+      int w = stip + FromDIP(4) + t.x + FromDIP(10);
+      if (x > 0 && x + w > breed) {
+        x = 0;
+        y += h;
+      }
+      m_vak[i] = wxRect(x, y, w, h);
+      x += w;
+    }
+    int hoogte = y + h;
+    if (GetMinSize().GetHeight() != hoogte) {
+      SetMinSize(wxSize(FromDIP(100), hoogte));
+      if (GetParent()) GetParent()->Layout();
+    }
+  }
+  void OnPaint(wxPaintEvent&) {
+    wxAutoBufferedPaintDC dc(this);
+    dc.SetBackground(wxBrush(GetParent()->GetBackgroundColour()));
+    dc.Clear();
+    dc.SetFont(GetFont());
+    int stip = dc.GetCharHeight() * 2 / 3;
+    for (int i = 0; i < 4; i++) {
+      const wxRect& r = m_vak[i];
+      bool uit = m_actief >= 0 && m_actief != i;
+      if (m_actief == i) {
+        dc.SetPen(wxPen(Kleur(i)));
+        dc.SetBrush(wxBrush(wxColour(235, 235, 245)));
+        dc.DrawRoundedRectangle(r.x, r.y + 1, r.width - FromDIP(4), r.height - 2, 4);
+      }
+      wxColour k = uit ? wxColour(200, 200, 200) : Kleur(i);
+      dc.SetPen(wxPen(k));
+      dc.SetBrush(wxBrush(k));
+      int cy = r.y + r.height / 2;
+      dc.DrawCircle(r.x + FromDIP(3) + stip / 2, cy, stip / 2);
+      dc.SetTextForeground(uit ? wxSystemSettings::GetColour(wxSYS_COLOUR_GRAYTEXT)
+                               : GetForegroundColour());
+      wxString t = Tekst(i);
+      dc.DrawText(t, r.x + FromDIP(3) + stip + FromDIP(4), cy - dc.GetTextExtent(t).y / 2);
+    }
+  }
+  void OnKlik(wxMouseEvent& e) {
+    for (int i = 0; i < 4; i++)
+      if (m_vak[i].Contains(e.GetPosition())) {
+        m_klik(m_actief == i ? -1 : i);
+        return;
+      }
+  }
+  std::function<void(int)> m_klik;
+  int m_aantal[4] = {0, 0, 0, 0};
+  int m_actief = -1;
+  wxRect m_vak[4];
+};
 
 // Eenheden zoals ingesteld in OpenCPN (Opties → Weergave → Eenheden).
 wxString AfstandEenheid() {
@@ -128,8 +241,9 @@ RoutePaneel::RoutePaneel(wxWindow* ouder, VaarroutePi* plugin)
   int maat = FromDIP(14);
   m_iconen = new wxImageList(maat, maat, true);
   for (const wxColour& k : {KLEUR_ACTIE, KLEUR_KRUIP, KLEUR_OBJECT, wxColour(179, 179, 179),
-                            wxColour(24, 95, 165), wxNullColour, KLEUR_WETEN})
+                            SECTOR_BLAUW, wxNullColour, KLEUR_WETEN})
     m_iconen->Add(Bolletje(k, maat));
+  m_iconen->Add(Streepje(SECTOR_BLAUW, maat));
 
   // 1. Gepasseerde objecten: groeit mee als hij open is
   m_gep = MaakBoom(ID_GEP);
@@ -143,13 +257,19 @@ RoutePaneel::RoutePaneel(wxWindow* ouder, VaarroutePi* plugin)
   m_act->SetBackgroundColour(ACTUEEL_ACHTERGROND);
   hoofd->Add(m_act, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, 8);
 
-  // 3. De rest: scrolt
+  // 3. De rest: scrolt; met de legenda erboven (klikken filtert)
+  m_legenda = new Legenda(this, [this](int soort) {
+    m_soort_filter = soort;
+    Bouw();
+  });
+  hoofd->Add(m_legenda, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, 8);
   m_boom = MaakBoom(ID_BOOM);
   hoofd->Add(m_boom, 1, wxEXPAND | wxALL, 8);
 
   auto* knoppen = new wxBoxSizer(wxHORIZONTAL);
   knoppen->Add(new wxButton(this, ID_LAAD, U("Laad reis…")), 1, wxRIGHT, 4);
-  knoppen->Add(new wxButton(this, ID_NAAR_ROUTE, "Exporteer als GPX"), 1, wxLEFT, 4);
+  knoppen->Add(new wxButton(this, ID_PLEKKEN, U("Plekken…")), 1, wxLEFT | wxRIGHT, 4);
+  knoppen->Add(new wxButton(this, ID_NAAR_ROUTE, "Exporteer GPX"), 1, wxLEFT, 4);
   hoofd->Add(knoppen, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 8);
 
   auto* status = new wxBoxSizer(wxHORIZONTAL);
@@ -221,6 +341,22 @@ RoutePaneel::RoutePaneel(wxWindow* ouder, VaarroutePi* plugin)
     m_vaarweg_invoer->Clear();
     VulPlanblok();
   }, ID_VAARWEG_PLUS);
+  Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { KiesPlek(0); }, ID_VAN_PLEK);
+  Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { KiesPlek(2); }, ID_NAAR_PLEK);
+  Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { KiesPlek(1); }, ID_VIA_PLEK);
+  Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { m_plugin->BeheerPlekken(); }, ID_PLEKKEN);
+  Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
+    if (!m_naar.gezet) {
+      m_plan_melding->SetLabel(U("Kies eerst een eindpunt om te bewaren."));
+      Layout();
+      return;
+    }
+    wxString naam;
+    if (m_plugin->BewaarPlek(m_naar.p.lat, m_naar.p.lon, &naam)) {
+      m_naar.naam = naam;
+      VulPlanblok();
+    }
+  }, ID_NAAR_BEWAAR);
   m_timer.SetOwner(this);
   Bind(wxEVT_TIMER, &RoutePaneel::OnTimer, this);
   Bind(wxEVT_SIZE, &RoutePaneel::OnGrootte, this);
@@ -396,6 +532,8 @@ void RoutePaneel::ToonReis(const Reis* reis) {
   m_open_objecten.clear();
   m_open_act.clear();
   m_open_sector.clear();
+  m_gekozen = m_gekozen_sector = -1;
+  m_soort_filter = -1;
   VulKop();
   Bouw();
 }
@@ -515,15 +653,15 @@ void RoutePaneel::BouwActueel(const std::vector<int>& voor) {
   for (int s = 0; s < (int)r.marifoon.size(); s++) {
     const Sector& sec = r.marifoon[s];
     if (m_km >= sec.van_km && m_km < sec.tot_km) {
-      auto id = m_act->AppendItem(wortel, Inkorten(SectorTekst(s, SECTOR_NU), 1, true), IC_BLAUW,
-                                  IC_BLAUW, new ItemData(s, SECTOR_NU, 1));
+      auto id = m_act->AppendItem(wortel, Inkorten(SectorTekst(s, SECTOR_NU), 1, true), IC_SECTOR,
+                                  IC_SECTOR, new ItemData(s, SECTOR_NU, 1));
       m_act->SetItemBold(id, true);
       VoegRegelsToe(m_act, id, sec.naam, 2);
       VoegRegelsToe(m_act, id,
                     sec.post + (sec.telefoon.IsEmpty() ? "" : U(" · tel. ") + sec.telefoon), 2);
       if (m_open_sector.count(s)) m_act->Expand(id);
     } else if (sec.van_km >= m_km && sec.van_km - m_km <= 15) {
-      m_act->AppendItem(wortel, Inkorten(SectorTekst(s, SECTOR_STRAKS), 1), IC_BLAUW, IC_BLAUW,
+      m_act->AppendItem(wortel, Inkorten(SectorTekst(s, SECTOR_STRAKS), 1), IC_SECTOR, IC_SECTOR,
                         new ItemData(s, SECTOR_STRAKS, 1));
     }
   }
@@ -535,45 +673,57 @@ void RoutePaneel::BouwActueel(const std::vector<int>& voor) {
     m_act->AppendItem(wortel, "Aangekomen", IC_LEEG, IC_LEEG, new ItemData(-1, DETAIL, 1));
 }
 
+int RoutePaneel::Categorie(const Object& o) {
+  if (o.status == "kruip") return 1;
+  if (o.laag == 1) return 0;
+  if (o.laag == 2) return 2;
+  if (o.status != "vrij" || o.soort == "sluis") return 3;
+  return -1;
+}
+
+void RoutePaneel::WerkLegendaBij() {
+  int aantal[4] = {0, 0, 0, 0};
+  if (m_reis && m_route < (int)m_reis->routes.size())
+    for (const auto& o : m_reis->routes[m_route].objecten) {
+      int c = Categorie(o);
+      if (c >= 0 && o.km >= m_km) aantal[c]++;
+    }
+  if (m_legenda) m_legenda->Zet(aantal, m_soort_filter);
+}
+
 void RoutePaneel::BouwRest(const std::vector<int>& voor) {
   const Route& r = m_reis->routes[m_route];
   auto wortel = m_boom->GetRootItem();
+  WerkLegendaBij();
 
-  // Rest van de route, met marifoonsectoren op hun plek
-  size_t aantal = voor.size() > 3 ? voor.size() - 3 : 0;
-  auto rest = m_boom->AppendItem(wortel, wxString::Format("Rest van de route (%zu)", aantal), -1,
-                                 -1, new ItemData(1, DEEL, 1));
+  // Rest van de route, met marifoonsectoren op hun plek. Met een filter uit de
+  // legenda alleen die soort (dan ook over de eerste drie, en zonder sectoren).
+  std::vector<int> rij;
+  for (size_t j = m_soort_filter >= 0 ? 0 : 3; j < voor.size(); j++)
+    if (m_soort_filter < 0 || Categorie(r.objecten[voor[j]]) == m_soort_filter)
+      rij.push_back(voor[j]);
+  wxString kop = wxString::Format("Rest van de route (%zu)", rij.size());
+  if (m_soort_filter >= 0) {
+    static const char* N[4] = {"actie nodig", "kruiphoogte", "goed om te weten", "brug/sluis"};
+    kop = wxString::Format(U("Alleen %s (%zu)"), U(N[m_soort_filter]), rij.size());
+  }
+  auto rest = m_boom->AppendItem(wortel, kop, -1, -1, new ItemData(1, DEEL, 1));
+  m_boom->SetItemBold(rest, true);
+  auto sector = [&](size_t si) {
+    m_boom->AppendItem(rest, Inkorten(SectorTekst((int)si, SECTOR_LIJST), 2), IC_SECTOR,
+                       IC_SECTOR, new ItemData((int)si, SECTOR_LIJST, 2));
+  };
   size_t si = 0;
-  for (size_t j = 3; j < voor.size(); j++) {
-    const Object& o = r.objecten[voor[j]];
-    for (; si < r.marifoon.size() && r.marifoon[si].van_km <= o.km; si++) {
-      if (r.marifoon[si].van_km < m_km) continue;
-      m_boom->AppendItem(rest, Inkorten(SectorTekst((int)si, SECTOR_LIJST), 2), IC_BLAUW,
-                         IC_BLAUW, new ItemData((int)si, SECTOR_LIJST, 2));
-    }
-    VoegObjectToe(m_boom, rest, voor[j], KOP_AFSTAND, 2);
+  for (int i : rij) {
+    const Object& o = r.objecten[i];
+    for (; m_soort_filter < 0 && si < r.marifoon.size() && r.marifoon[si].van_km <= o.km; si++)
+      if (r.marifoon[si].van_km >= m_km) sector(si);
+    VoegObjectToe(m_boom, rest, i, KOP_AFSTAND, 2);
   }
-
-  // Actie nodig / Goed om te weten: altijd zichtbaar, wat nog komt
-  wxTreeItemId delen[3] = {rest};
-  for (int laag = 1; laag <= 2; laag++) {
-    int n = 0;
-    auto deel = m_boom->AppendItem(wortel, "", -1, -1, new ItemData(laag + 1, DEEL, 1));
-    for (int i = 0; i < (int)r.objecten.size(); i++) {
-      const Object& o = r.objecten[i];
-      if (o.laag != laag || o.km < m_km) continue;
-      VoegObjectToe(m_boom, deel, i, KOP_AFSTAND, 2);
-      n++;
-    }
-    m_boom->SetItemText(deel, wxString::Format(laag == 1 ? "Actie nodig (%d)"
-                                                         : "Goed om te weten (%d)", n));
-    if (laag == 1 && n) m_boom->SetItemTextColour(deel, ROOD);
-    delen[laag] = deel;
-  }
-  for (int d = 0; d < 3; d++) {
-    m_boom->SetItemBold(delen[d], true);
-    ZetOpen(m_boom, delen[d], m_deel_open[d]);
-  }
+  // sectoren na het laatste object
+  for (; m_soort_filter < 0 && si < r.marifoon.size(); si++)
+    if (r.marifoon[si].van_km >= m_km) sector(si);
+  ZetOpen(m_boom, rest, m_deel_open[0] || m_soort_filter >= 0);
 }
 
 // Afstanden en tijden bijwerken zonder iets open of dicht te klappen.
@@ -726,7 +876,7 @@ void RoutePaneel::OnRoute(wxCommandEvent&) {
   m_open_objecten.clear();
   m_open_act.clear();
   m_open_sector.clear();
-  m_gekozen = -1;
+  m_gekozen = m_gekozen_sector = -1;
   VulKop();
   Bouw();
   m_plugin->Herteken();
@@ -755,11 +905,15 @@ void RoutePaneel::BouwPlanblok(wxSizer* hoofd) {
     l->SetForegroundColour(wxSystemSettings::GetColour(wxSYS_COLOUR_GRAYTEXT));
     g->Add(l, 0, wxALIGN_CENTER_VERTICAL);
   };
-  auto rij = [&](wxWindow* a, wxWindow* b) {
+  auto rij = [&](wxWindow* a, wxWindow* b, wxWindow* c = nullptr) {
     auto* r = new wxBoxSizer(wxHORIZONTAL);
     r->Add(a, 1, wxALIGN_CENTER_VERTICAL | wxRIGHT, 4);
     if (b) r->Add(b, 0, wxALIGN_CENTER_VERTICAL);
+    if (c) r->Add(c, 0, wxALIGN_CENTER_VERTICAL | wxLEFT, 4);
     g->Add(r, 1, wxEXPAND);
+  };
+  auto knop = [&](int id, const char* t) {
+    return new wxButton(m_planblok, id, U(t), wxDefaultPosition, wxDefaultSize, wxBU_EXACTFIT);
   };
 
   label("Schip");
@@ -770,16 +924,24 @@ void RoutePaneel::BouwPlanblok(wxSizer* hoofd) {
   label("Van");
   m_van_label = new wxStaticText(m_planblok, wxID_ANY, "", wxDefaultPosition, wxDefaultSize,
                                  wxST_ELLIPSIZE_END);
-  rij(m_van_label, new wxButton(m_planblok, ID_GPS, "Mijn positie", wxDefaultPosition,
-                                wxDefaultSize, wxBU_EXACTFIT));
+  rij(m_van_label, knop(ID_GPS, "Mijn positie"), knop(ID_VAN_PLEK, "Plek…"));
   label("Naar");
   m_naar_label = new wxStaticText(m_planblok, wxID_ANY, "", wxDefaultPosition, wxDefaultSize,
                                   wxST_ELLIPSIZE_END);
-  rij(m_naar_label, nullptr);
+  auto* bewaar = knop(ID_NAAR_BEWAAR, "Bewaar");
+  bewaar->SetToolTip(U("Het eindpunt bewaren als plek, met een eigen naam"));
+  rij(m_naar_label, knop(ID_NAAR_PLEK, "Plek…"), bewaar);
   label("Via");
   m_via_lijst = new wxListBox(m_planblok, wxID_ANY, wxDefaultPosition, wxSize(-1, FromDIP(54)));
-  rij(m_via_lijst, new wxButton(m_planblok, ID_VIA_WEG, U("Weg"), wxDefaultPosition,
-                                wxDefaultSize, wxBU_EXACTFIT));
+  {
+    auto* r = new wxBoxSizer(wxHORIZONTAL);
+    r->Add(m_via_lijst, 1, wxEXPAND | wxRIGHT, 4);
+    auto* k = new wxBoxSizer(wxVERTICAL);
+    k->Add(knop(ID_VIA_PLEK, "+ plek"), 0, wxEXPAND | wxBOTTOM, 4);
+    k->Add(knop(ID_VIA_WEG, "Weg"), 0, wxEXPAND);
+    r->Add(k, 0);
+    g->Add(r, 1, wxEXPAND);
+  }
   g->AddSpacer(0);
   m_vaarweg_invoer = new wxTextCtrl(m_planblok, wxID_ANY, "", wxDefaultPosition, wxDefaultSize,
                                     wxTE_PROCESS_ENTER);
@@ -823,7 +985,8 @@ void RoutePaneel::BouwPlanblok(wxSizer* hoofd) {
 }
 
 wxString RoutePaneel::PuntTekst(const PlanPunt& p) const {
-  if (!p.gezet) return U("rechts klikken op de kaart");
+  if (!p.gezet) return U("rechts klikken op de kaart of ‘Plek…’");
+  if (!p.naam.IsEmpty()) return p.naam;
   if (p.gps) return U("mijn positie (GPS)");
   wxString t = wxString::Format(U("%.4f° N  %.4f° O"), p.p.lat, p.p.lon);
   return p.eigen ? U("mijn positie · ") + t : t;
@@ -893,8 +1056,33 @@ std::vector<std::pair<int, LL>> RoutePaneel::PlanPunten() const {
   return uit;
 }
 
+void RoutePaneel::KiesPlek(int soort) {
+  static const char* T[3] = {"Start: kies een plek", "Via: kies een plek", "Naar: kies een plek"};
+  Plek pl;
+  if (!m_plugin->KiesPlek(U(T[soort]), &pl)) return;
+  PlanPunt p;
+  p.gezet = true;
+  p.p = LL{pl.lon, pl.lat};
+  p.naam = pl.naam;
+  if (soort == 0)
+    m_van = p;
+  else if (soort == 1)
+    m_via.push_back(p);
+  else
+    m_naar = p;
+  m_plan_melding->SetLabel("");
+  VulPlanblok();
+  Layout();
+  m_plugin->Herteken();
+}
+
 void RoutePaneel::OnPlan(wxCommandEvent&) {
   m_plan_melding->SetLabel("");
+  if (m_datum_van->GetValue().GetDateOnly() < wxDateTime::Today()) {
+    m_plan_melding->SetLabel(U("Niet mogelijk: datum ligt in het verleden."));
+    Layout();
+    return;
+  }
   LL van;
   if (m_van.gps) {
     double lat, lon;
@@ -953,6 +1141,9 @@ void RoutePaneel::Markeer(wxTreeCtrl* boom, wxTreeItemId item) {
     if (!d) continue;
     if (d->soort == DEEL) {
       Markeer(boom, k);
+    } else if (d->soort == SECTOR_NU || d->soort == SECTOR_STRAKS || d->soort == SECTOR_LIJST) {
+      boom->SetItemBackgroundColour(k, d->index == m_gekozen_sector ? GEKOZEN_ACHTERGROND
+                                                                    : boom->GetBackgroundColour());
     } else if (d->soort == KOP_AFSTAND || d->soort == KOP_EERST || d->soort == KOP_GEPASSEERD) {
       wxColour kleur = d->index == m_gekozen ? GEKOZEN_ACHTERGROND
                        : d->soort == KOP_EERST ? EERST_ACHTERGROND
@@ -964,6 +1155,7 @@ void RoutePaneel::Markeer(wxTreeCtrl* boom, wxTreeItemId item) {
 
 void RoutePaneel::SelecteerObject(int index) {
   m_gekozen = index;
+  m_gekozen_sector = -1;
   for (auto* b : {m_gep, m_act, m_boom}) Markeer(b, b->GetRootItem());
   // zoek de kopregel van het object: eerst in Actueel, dan de rest, dan gepasseerd
   std::function<wxTreeItemId(wxTreeCtrl*, wxTreeItemId)> zoek =
@@ -1012,8 +1204,56 @@ void RoutePaneel::OnSelectie(wxTreeEvent& ev) {
   const Route& r = m_reis->routes[m_route];
   if (d->soort == KOP_AFSTAND || d->soort == KOP_EERST || d->soort == KOP_GEPASSEERD) {
     m_gekozen = d->index;
+    m_gekozen_sector = -1;
     for (auto* b : {m_gep, m_act, m_boom}) Markeer(b, b->GetRootItem());
     const Object& o = r.objecten[d->index];
     m_plugin->SpringNaar(o.lat, o.lon, d->index);
+  } else if (d->soort == SECTOR_NU || d->soort == SECTOR_STRAKS || d->soort == SECTOR_LIJST) {
+    if (d->index >= (int)r.marifoon.size()) return;
+    m_gekozen = -1;
+    m_gekozen_sector = d->index;
+    for (auto* b : {m_gep, m_act, m_boom}) Markeer(b, b->GetRootItem());
+    // naar het begin van de sector (of de huidige positie als je er al in zit)
+    auto ll = r.PuntOpKm(std::max(r.marifoon[d->index].van_km, m_km));
+    m_plugin->SpringNaar(ll.first, ll.second, -1);
+  }
+}
+
+void RoutePaneel::SelecteerSector(int index) {
+  m_gekozen = -1;
+  m_gekozen_sector = index;
+  for (auto* b : {m_gep, m_act, m_boom}) Markeer(b, b->GetRootItem());
+  for (auto* boom : {m_act, m_boom}) {
+    std::function<wxTreeItemId(wxTreeItemId)> zoek = [&](wxTreeItemId item) -> wxTreeItemId {
+      wxTreeItemIdValue c;
+      for (auto k = boom->GetFirstChild(item, c); k.IsOk(); k = boom->GetNextChild(item, c)) {
+        ItemData* d = Data(boom, k);
+        if (!d) continue;
+        if (d->soort == DEEL) {
+          auto r = zoek(k);
+          if (r.IsOk()) return r;
+        } else if (d->index == index && (d->soort == SECTOR_NU || d->soort == SECTOR_STRAKS ||
+                                         d->soort == SECTOR_LIJST)) {
+          return k;
+        }
+      }
+      return wxTreeItemId();
+    };
+    auto item = zoek(boom->GetRootItem());
+    if (!item.IsOk()) continue;
+    m_bezig = true;
+    auto ouder = boom->GetItemParent(item);
+    ItemData* d = Data(boom, ouder);
+    if (d && d->soort == DEEL && !boom->IsExpanded(ouder)) {
+      boom->Expand(ouder);
+      m_deel_open[0] = true;
+    }
+    for (auto* ander : {m_act, m_boom, m_gep})
+      if (ander != boom) ander->UnselectAll();
+    boom->SelectItem(item);
+    boom->EnsureVisible(item);
+    m_bezig = false;
+    PasHoogtesAan();
+    return;
   }
 }

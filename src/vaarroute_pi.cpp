@@ -93,6 +93,8 @@ int VaarroutePi::Init() {
   m_menu_start = AddCanvasContextMenuItem(new wxMenuItem(&dummy, -1, "Vaarroute: start hier"), this);
   m_menu_via = AddCanvasContextMenuItem(new wxMenuItem(&dummy, -1, "Vaarroute: via hier"), this);
   m_menu_eind = AddCanvasContextMenuItem(new wxMenuItem(&dummy, -1, "Vaarroute: eindig hier"), this);
+  m_menu_plek = AddCanvasContextMenuItem(
+      new wxMenuItem(&dummy, -1, U("Vaarroute: bewaar als plek…")), this);
 
   // laatst gebruikte reis, anders de voorbeeldreis
   wxString pad;
@@ -112,6 +114,11 @@ int VaarroutePi::Init() {
   dm.AppendDir("vaarroute_pi");
   dm.AppendDir("fis");
   m_gegevens = new Gegevens(dm.GetPath());
+  wxFileName pf(prive, "plekken.json");
+  pf.AppendDir("plugins");
+  pf.AppendDir("vaarroute_pi");
+  m_plekken.reset(new Plekken(pf.GetFullPath()));
+  m_plekken->Laad();
   m_gegevens->melding = [this](const wxString& tekst, bool klaar, bool vernieuwd) {
     if (m_paneel) m_paneel->ZetGegevensStatus(tekst, !klaar);
     if (klaar && (vernieuwd || !NetwerkKlaar()) && m_gegevens->Compleet()) LaadNetwerk();
@@ -138,7 +145,7 @@ bool VaarroutePi::DeInit() {
   m_start_timer.Stop();
   if (m_laad.joinable()) m_laad.join();
   DeletePendingEvents();
-  for (int id : {m_menu_start, m_menu_via, m_menu_eind})
+  for (int id : {m_menu_start, m_menu_via, m_menu_eind, m_menu_plek})
     if (id >= 0) RemoveCanvasContextMenuItem(id);
   if (m_gegevens) {
     m_gegevens->melding = nullptr;
@@ -347,6 +354,41 @@ bool VaarroutePi::MijnPositie(double* lat, double* lon) const {
   return true;
 }
 
+bool VaarroutePi::KiesPlek(const wxString& titel, Plek* uit) {
+  if (!m_plekken) return false;
+  int i = PlekkenVenster(
+      m_paneel, m_plekken.get(), true, titel, [this] { Herteken(); },
+      [this](const Plek& p) { SpringNaar(p.lat, p.lon, m_geselecteerd); });
+  if (i < 0) return false;
+  m_plekken->Gebruikt(i);
+  m_plekken->Bewaar();
+  *uit = m_plekken->Alle()[i];
+  return true;
+}
+
+bool VaarroutePi::BewaarPlek(double lat, double lon, wxString* naam) {
+  if (!m_plekken) return false;
+  Plek p;
+  p.lat = lat;
+  p.lon = lon;
+  if (!BewerkPlek(m_paneel ? (wxWindow*)m_paneel : GetOCPNCanvasWindow(), &p, true))
+    return false;
+  int i = m_plekken->Voeg(p);
+  m_plekken->Gebruikt(i);
+  if (!m_plekken->Bewaar())
+    wxMessageBox("De plek kon niet worden bewaard.", "Vaarroute", wxOK | wxICON_WARNING);
+  *naam = p.naam;
+  Herteken();
+  return true;
+}
+
+void VaarroutePi::BeheerPlekken() {
+  if (!m_plekken) return;
+  PlekkenVenster(
+      m_paneel, m_plekken.get(), false, "Plekken", [this] { Herteken(); },
+      [this](const Plek& p) { SpringNaar(p.lat, p.lon, m_geselecteerd); });
+}
+
 wxArrayString VaarroutePi::Vaarwegnamen() const {
   return NetwerkKlaar() ? m_netwerk->Vaarwegnamen() : wxArrayString();
 }
@@ -384,6 +426,11 @@ void VaarroutePi::SetCursorLatLon(double lat, double lon) {
 
 void VaarroutePi::OnContextMenuItemCallback(int id) {
   if (!m_paneel) return;
+  if (id == m_menu_plek) {
+    wxString naam;
+    BewaarPlek(m_cursor_lat, m_cursor_lon, &naam);
+    return;
+  }
   int soort = id == m_menu_start ? 0 : id == m_menu_via ? 1 : id == m_menu_eind ? 2 : -1;
   if (soort < 0) return;
   ToonPaneel(true);
@@ -426,7 +473,14 @@ bool VaarroutePi::MouseEventHook(wxMouseEvent& ev) {
       beste = i;
     }
   }
-  if (beste < 0) return false;
+  if (beste < 0) {
+    int s = SectorBij(p, ci);
+    if (s < 0) return false;
+    m_geselecteerd = -1;
+    m_paneel->SelecteerSector(s);
+    Herteken();
+    return false;
+  }
   m_geselecteerd = beste;
   m_paneel->SelecteerObject(beste);
   Herteken();
@@ -499,6 +553,7 @@ void VaarroutePi::Teken(piDC& dc, PlugIn_ViewPort* vp, int canvas_ix) {
   }
   if (canvas_ix <= 0) m_schaal = vp->view_scale_ppm;
   if (!m_paneel) return;
+  TekenPlekken(dc, vp);
   wxAuiManager* aui = GetFrameAuiManager();
   if (aui && !aui->GetPane(m_paneel).IsShown()) return;  // alleen tekenen als paneel open is
   int ri = m_paneel->GekozenRoute();
@@ -523,6 +578,7 @@ void VaarroutePi::Teken(piDC& dc, PlugIn_ViewPort* vp, int canvas_ix) {
   };
   for (int k = 0; k < (int)m_reis.routes.size(); k++)
     if (k != ri) lijn(m_reis.routes[k], 2, wxColour(170, 165, 225));
+  TekenSectoren(dc, vp, r, false);  // blauwe band onder de routelijn
   lijn(r, 4, r.Mogelijk() ? wxColour(127, 119, 221) : wxColour(226, 75, 74));
 
   // objecten
@@ -551,5 +607,115 @@ void VaarroutePi::Teken(piDC& dc, PlugIn_ViewPort* vp, int canvas_ix) {
       dc.DrawCircle(p.x, p.y, 13);
     }
   }
+  TekenSectoren(dc, vp, r, true);  // labels "VHF 4" bovenop
   TekenPlanpunten(dc, vp);
+}
+
+// Marifoonsectoren: een blauwe band langs de route, afwisselend donker en licht
+// zodat aansluitende sectoren te onderscheiden zijn; bij het begin een label.
+void VaarroutePi::TekenSectoren(piDC& dc, PlugIn_ViewPort* vp, const Route& r, bool labels) {
+  int gekozen = m_paneel ? m_paneel->GekozenSector() : -1;
+  for (int s = 0; s < (int)r.marifoon.size(); s++) {
+    const Sector& sec = r.marifoon[s];
+    if (!labels) {
+      auto stuk = r.Stuk(sec.van_km, sec.tot_km);
+      if (stuk.size() < 2) continue;
+      std::vector<wxPoint> pts;
+      pts.reserve(stuk.size());
+      for (const auto& ll : stuk) {
+        wxPoint p;
+        GetCanvasPixLL(vp, &p, ll.first, ll.second);
+        pts.push_back(p);
+      }
+      wxColour kleur = s == gekozen ? wxColour(0, 120, 215)
+                       : s % 2    ? wxColour(120, 172, 222)
+                                  : wxColour(24, 95, 165);
+      dc.SetPen(wxPen(kleur, s == gekozen ? 16 : 11, wxPENSTYLE_SOLID));
+      dc.DrawLines((int)pts.size(), pts.data());
+      continue;
+    }
+    auto ll = r.PuntOpKm(sec.van_km);
+    wxPoint p;
+    GetCanvasPixLL(vp, &p, ll.first, ll.second);
+    if (p.x < -60 || p.y < -60 || p.x > vp->pix_width + 60 || p.y > vp->pix_height + 60)
+      continue;
+    wxFont klein(wxFontInfo(8).Family(wxFONTFAMILY_SWISS));
+    wxFont groot(wxFontInfo(11).Family(wxFONTFAMILY_SWISS).Bold());
+    wxCoord w1, h1, w2, h2;
+    dc.SetFont(klein);
+    dc.GetTextExtent("VHF", &w1, &h1);
+    dc.SetFont(groot);
+    dc.GetTextExtent(sec.kanaal, &w2, &h2);
+    int w = std::max(w1, w2) + 10, h = h1 + h2 + 4;
+    int x = p.x + 10, y = p.y - h - 10;  // rechtsboven het beginpunt
+    wxColour blauw = s == gekozen ? wxColour(0, 120, 215) : wxColour(24, 95, 165);
+    dc.SetPen(wxPen(blauw, 2));
+    dc.DrawLine(p.x, p.y, x, y + h);
+    dc.SetBrush(*wxWHITE_BRUSH);
+    dc.DrawRectangle(x, y, w, h);
+    dc.SetTextForeground(blauw);
+    dc.SetFont(klein);
+    dc.DrawText("VHF", x + (w - w1) / 2, y + 2);
+    dc.SetFont(groot);
+    dc.DrawText(sec.kanaal, x + (w - w2) / 2, y + 2 + h1);
+  }
+}
+
+int VaarroutePi::SectorBij(const wxPoint& p, int ci) const {
+  if (!m_paneel || !m_reis_geladen) return -1;
+  int ri = m_paneel->GekozenRoute();
+  if (ri < 0 || ri >= (int)m_reis.routes.size()) return -1;
+  const Route& r = m_reis.routes[ri];
+  PlugIn_ViewPort vp = m_vp[ci];
+  for (int s = 0; s < (int)r.marifoon.size(); s++) {
+    auto stuk = r.Stuk(r.marifoon[s].van_km, r.marifoon[s].tot_km);
+    wxPoint a;
+    for (size_t i = 0; i < stuk.size(); i++) {
+      wxPoint b;
+      GetCanvasPixLL(&vp, &b, stuk[i].first, stuk[i].second);
+      if (i) {
+        double dx = b.x - a.x, dy = b.y - a.y, l2 = dx * dx + dy * dy;
+        double t = l2 > 0 ? ((p.x - a.x) * dx + (p.y - a.y) * dy) / l2 : 0;
+        t = std::max(0.0, std::min(1.0, t));
+        double ex = a.x + t * dx - p.x, ey = a.y + t * dy - p.y;
+        if (ex * ex + ey * ey < 8 * 8) return s;
+      }
+      a = b;
+    }
+  }
+  return -1;
+}
+
+// Eigen plekken: een gekleurd vierkantje met letter; de naam bij inzoomen.
+void VaarroutePi::TekenPlekken(piDC& dc, PlugIn_ViewPort* vp) {
+  if (!m_plekken || !m_plekken->OpKaart()) return;
+  bool namen = vp->view_scale_ppm > 0.02;  // ongeveer 1 km = 20 beeldpunten of meer
+  wxFont letter(wxFontInfo(8).Family(wxFONTFAMILY_SWISS).Bold());
+  wxFont naam(wxFontInfo(8).Family(wxFONTFAMILY_SWISS));
+  for (const auto& pl : m_plekken->Alle()) {
+    wxPoint p;
+    GetCanvasPixLL(vp, &p, pl.lat, pl.lon);
+    if (p.x < -100 || p.y < -20 || p.x > vp->pix_width + 20 || p.y > vp->pix_height + 20)
+      continue;
+    dc.SetPen(wxPen(*wxWHITE, 2));
+    dc.SetBrush(wxBrush(Plekken::Kleur(pl.soort)));
+    dc.DrawRoundedRectangle(p.x - 8, p.y - 8, 16, 16, 3);
+    wxString l = Plekken::Letter(pl.soort);
+    wxCoord w, h;
+    if (!l.IsEmpty()) {
+      dc.SetFont(letter);
+      dc.GetTextExtent(l, &w, &h);
+      dc.SetTextForeground(*wxWHITE);
+      dc.DrawText(l, p.x - w / 2, p.y - h / 2);
+    }
+    if (namen) {
+      dc.SetFont(naam);
+      dc.GetTextExtent(pl.naam, &w, &h);
+      dc.SetPen(*wxTRANSPARENT_PEN);
+      dc.SetBrush(wxBrush(wxColour(255, 255, 255)));
+      dc.DrawRectangle(p.x + 11, p.y - h / 2 - 1, w + 4, h + 2);
+      dc.SetTextForeground(wxColour(40, 40, 40));
+      dc.DrawText(pl.naam, p.x + 13, p.y - h / 2);
+    }
+  }
 }

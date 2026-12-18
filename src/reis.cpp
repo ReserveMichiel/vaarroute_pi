@@ -86,6 +86,29 @@ wxString Object::Samenvatting() const {
   return s;
 }
 
+std::pair<double, double> Route::PuntOpKm(double km) const {
+  if (lijn.empty()) return {0, 0};
+  if (lijn_km.size() != lijn.size() || km <= lijn_km.front()) return lijn.front();
+  for (size_t i = 1; i < lijn.size(); i++) {
+    if (lijn_km[i] < km) continue;
+    double d = lijn_km[i] - lijn_km[i - 1];
+    double t = d > 0 ? (km - lijn_km[i - 1]) / d : 0;
+    return {lijn[i - 1].first + t * (lijn[i].first - lijn[i - 1].first),
+            lijn[i - 1].second + t * (lijn[i].second - lijn[i - 1].second)};
+  }
+  return lijn.back();
+}
+
+std::vector<std::pair<double, double>> Route::Stuk(double van_km, double tot_km) const {
+  std::vector<std::pair<double, double>> uit;
+  if (lijn.size() < 2 || lijn_km.size() != lijn.size() || tot_km <= van_km) return uit;
+  uit.push_back(PuntOpKm(van_km));
+  for (size_t i = 0; i < lijn.size(); i++)
+    if (lijn_km[i] > van_km && lijn_km[i] < tot_km) uit.push_back(lijn[i]);
+  uit.push_back(PuntOpKm(tot_km));
+  return uit;
+}
+
 double Route::KmLangsRoute(double lat, double lon, double* afstand_lijn_km) const {
   double beste = 1e9, beste_km = 0;
   const double kx = 111.32 * std::cos(lat * M_PI / 180.0), ky = 110.57;
