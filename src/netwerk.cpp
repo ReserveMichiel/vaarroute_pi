@@ -1103,13 +1103,13 @@ void Netwerk::Bediening(const Punt& p, const wxString& start, const wxString& ei
       if (kv.second.size() != 1) weekpatroon = false;
     wxString regel;
     if (weekpatroon) {
-      std::vector<wxString> volgorde;
+      wxArrayString volgorde;  // geen std::vector<wxString>: geeft linkfout met wx 3.3 (dllimport)
       std::map<wxString, unsigned> bits;
       for (int wd = 0; wd < 7; wd++) {
         auto it = per_wd.find(wd);
         if (it == per_wd.end()) continue;
         const wxString& x = *it->second.begin();
-        if (!bits.count(x)) volgorde.push_back(x);
+        if (!bits.count(x)) volgorde.Add(x);
         bits[x] |= 1u << wd;
       }
       bool een_dag = v == t;
