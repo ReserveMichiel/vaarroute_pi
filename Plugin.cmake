@@ -42,6 +42,9 @@ set(SRC
 set(PKG_API_LIB api-18)  # OpenCPN 5.8 en nieuwer
 
 macro(late_init)
+  # OpenCPN-symbolen die de plugin gebruikt (zoals wxEVT_DOWNLOAD_EVENT)
+  # worden dan als dllimport gedeclareerd.
+  target_compile_definitions(${PACKAGE_NAME} PRIVATE MAKING_PLUGIN)
   if (MSVC)
     target_compile_options(${PACKAGE_NAME} PRIVATE /utf-8)
   endif ()
