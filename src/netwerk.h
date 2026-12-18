@@ -6,6 +6,7 @@
 // maximale afmetingen). De planner geeft tot drie verschillende routes.
 #pragma once
 
+#include <algorithm>
 #include <map>
 #include <set>
 #include <unordered_map>
@@ -13,6 +14,7 @@
 #include <vector>
 
 #include <wx/arrstr.h>
+#include <wx/datetime.h>
 #include <wx/string.h>
 
 #include "reis.h"
@@ -23,10 +25,32 @@ struct LL {
 
 struct Schip {
   wxString naam = "ReserveV";
-  double lengte = 23.0, breedte = 4.25, hoogte = 3.25, diepgang = 1.10;
+  double lengte = 23.0, breedte = 4.25, hoogte = 5.30, diepgang = 1.10;
+  /// Hoogte met alles gestreken (mast, tent, bimini); 0 = niet te strijken.
+  double kruiphoogte = 3.25;
   double marge_hoogte = 0.10, marge_breedte = 0.20;
   double kruissnelheid = 6.0;  // knopen
-  wxArrayString vergunningen;  // bijv. "Tilburg": ligplaatsvergunning
+
+  /// De laagste hoogte die het schip kan aannemen: daarmee wordt gerekend.
+  double Laagst() const { return kruiphoogte > 0 ? std::min(kruiphoogte, hoogte) : hoogte; }
+  bool KanStrijken() const { return Laagst() < hoogte; }
+};
+
+/// Bedieningsregime uit de FIS-dataservice (operatingtimes).
+struct Bedienregel {
+  int van = 0, tot = 0;  // minuten na middernacht
+  unsigned dagen = 0;    // bit 0 = maandag ... bit 6 = zondag
+  bool feestdag = false;
+  wxString code;  // Recommendation, bijv. GEEN, VERZ
+};
+struct Bedienperiode {
+  wxString start, eind, note;  // MMDD
+  std::vector<Bedienregel> regels;
+};
+struct Regime {
+  wxString naam, note;
+  int aanmelden = 0;  // aanmeldtermijn in uren (SignInPeriod)
+  std::vector<Bedienperiode> perioden;
 };
 
 struct Vak {
@@ -70,7 +94,8 @@ struct Sectorvlak {
 /// Een brug, sluis of trajectbeperking op een vak, beoordeeld voor een schip.
 struct Punt {
   enum Soort { BRUG, SLUIS, TRAJECT } soort = BRUG;
-  enum Status { VRIJ, MOET_OPEN, KRAP, ONBEKEND, BLOKKEERT } status = VRIJ;
+  enum Status { VRIJ, MOET_OPEN, KRAP, ONBEKEND, BLOKKEERT, KRUIP } status = VRIJ;
+  bool krap = false;  // bij KRUIP: ook op kruiphoogte krap
   wxString naam, reden, type;
   double hoogte = -1, breedte = -1;
   long vak = 0, isrs = 0;
@@ -95,6 +120,7 @@ public:
   bool Laad(const wxString& map, wxString* fout);
   bool Geladen() const { return !m_vak.empty(); }
   size_t AantalVakken() const { return m_vak.size(); }
+  size_t AantalRegimes() const { return m_regimes.size(); }
 
   /// Tot n verschillende routes. via: tussenpunten; via_vaarweg: namen.
   std::vector<Gevonden> Routes(const LL& van, const LL& naar, const Schip& s,
@@ -121,6 +147,10 @@ private:
   long ViaKnoop(long a, const wxString& naam, const std::set<long>& toegestaan) const;
   std::vector<Sector> SectorenLangs(const std::vector<LL>& lijn) const;
   void ObjectKaart(const Punt& p, Object* o) const;
+  void Bediening(const Punt& p, const wxString& start, const wxString& eind, Object* o) const;
+  /// Bedientijden op één dag: leeg = geen bediening; false = regime onbekend.
+  bool OpDag(const Regime& r, const wxDateTime& dag, std::vector<Bedienregel>* tijden,
+             wxString* periode_note, int* periode = nullptr) const;
 
   std::unordered_map<long, Vak> m_vak;
   std::unordered_map<long, std::vector<std::pair<long, long>>> m_adj;  // knoop -> (buur, vak)
@@ -133,6 +163,7 @@ private:
   std::unordered_map<long, wxString> m_vaarwegen;               // fairwayid -> naam
   std::unordered_map<long, wxArrayString> m_vhf;                // parentid -> kanalen
   std::vector<Sectorvlak> m_sectoren;
+  std::unordered_map<long, Regime> m_regimes;  // operatingtimesid -> regime
 };
 
 double Haversine(const LL& a, const LL& b);

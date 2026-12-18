@@ -17,6 +17,18 @@
 
 class VaarroutePi;
 
+// kleuren van de bolletjes (lijst en kaart)
+const wxColour KLEUR_ACTIE(226, 75, 74);     // actie nodig, blokkeert
+const wxColour KLEUR_KRUIP(239, 159, 39);    // alleen op kruiphoogte
+const wxColour KLEUR_WETEN(29, 158, 160);    // goed om te weten
+const wxColour KLEUR_OBJECT(127, 119, 221);  // brug die open moet, sluis
+
+/// Afstand in de eenheid die in OpenCPN is ingesteld, bijv. "12,3 km".
+wxString Afstand(double km, int decimalen = 1);
+/// Snelheid in de eenheid van OpenCPN, bijv. "11,1 km/u".
+wxString Snelheid(double kn);
+wxString SnelheidEenheid();
+
 /// Het paneel bestaat uit drie lijsten onder elkaar:
 ///  - Gepasseerde objecten: een balk die meegroeit als hij open is;
 ///  - Actueel: een vast kader met de marifoonsector en de eerstvolgende
@@ -80,10 +92,11 @@ private:
   wxArrayString Afbreken(const wxString& tekst, int diepte, bool vet = false) const;
   wxString Inkorten(const wxString& tekst, int diepte, bool vet = false) const;
   int Beschikbaar(int diepte) const;
-  void VoegRegelsToe(wxTreeCtrl* boom, wxTreeItemId ouder, const wxString& tekst, int diepte);
+  void VoegRegelsToe(wxTreeCtrl* boom, wxTreeItemId ouder, const wxString& tekst, int diepte,
+                     const wxColour& kleur = wxNullColour);
 
   struct PlanPunt {
-    bool gps = false, gezet = false;
+    bool gps = false, gezet = false, eigen = false;  // eigen: GPS-positie op moment van invullen
     LL p;
   };
   void BouwPlanblok(wxSizer* hoofd);

@@ -201,6 +201,7 @@ void VaarroutePi::SetPositionFixEx(PlugIn_Position_Fix_Ex& pfix) {
     m_pos_lat = pfix.Lat;
     m_pos_lon = pfix.Lon;
     m_pos_ok = true;
+    m_pos_tijd = wxGetLocalTimeMillis();
   }
   if (!m_reis_geladen || !m_paneel || std::isnan(pfix.Lat) || std::isnan(pfix.Lon)) return;
   int ri = m_paneel->GekozenRoute();
@@ -260,10 +261,8 @@ void VaarroutePi::LeesSchip() {
   c->Read("Breedte", &m_schip.breedte, m_schip.breedte);
   c->Read("Hoogte", &m_schip.hoogte, m_schip.hoogte);
   c->Read("Diepgang", &m_schip.diepgang, m_schip.diepgang);
+  c->Read("Kruiphoogte", &m_schip.kruiphoogte, m_schip.kruiphoogte);
   c->Read("Kruissnelheid", &m_schip.kruissnelheid, m_schip.kruissnelheid);
-  wxString v;
-  c->Read("Vergunningen", &v, "Tilburg");
-  m_schip.vergunningen = wxSplit(v, ',');
 }
 
 void VaarroutePi::BewaarSchip() {
@@ -275,8 +274,9 @@ void VaarroutePi::BewaarSchip() {
   c->Write("Breedte", m_schip.breedte);
   c->Write("Hoogte", m_schip.hoogte);
   c->Write("Diepgang", m_schip.diepgang);
+  c->Write("Kruiphoogte", m_schip.kruiphoogte);
   c->Write("Kruissnelheid", m_schip.kruissnelheid);
-  c->Write("Vergunningen", wxJoin(m_schip.vergunningen, ','));
+  c->DeleteEntry("Vergunningen");
   c->Flush();
 }
 
@@ -285,33 +285,43 @@ void VaarroutePi::BewerkSchip() {
   wxDialog dlg(m_paneel, wxID_ANY, "Schip");
   auto* g = new wxFlexGridSizer(2, 6, 10);
   g->AddGrowableCol(1);
-  auto getal = [](double v) { return wxString::FromCDouble(v, 2); };
+  auto getal = [](double v) {
+    wxString t = wxString::FromCDouble(v, 2);
+    t.Replace(".", ",");
+    return t;
+  };
+  wxString snelheid = "Kruissnelheid (" + SnelheidEenheid() + ")";
   struct Veld {
-    const char* label;
+    wxString label;
     wxString waarde;
     wxTextCtrl* ctrl;
   } velden[] = {{"Naam", m_schip.naam, nullptr},
                 {"Lengte (m)", getal(m_schip.lengte), nullptr},
                 {"Breedte (m)", getal(m_schip.breedte), nullptr},
                 {"Hoogte boven water (m)", getal(m_schip.hoogte), nullptr},
+                {"Kruiphoogte (m)", m_schip.kruiphoogte > 0 ? getal(m_schip.kruiphoogte) : "",
+                 nullptr},
                 {"Diepgang (m)", getal(m_schip.diepgang), nullptr},
-                {"Kruissnelheid (kn)", getal(m_schip.kruissnelheid), nullptr},
-                {"Ligplaatsvergunningen", wxJoin(m_schip.vergunningen, ','), nullptr}};
+                {snelheid, getal(toUsrSpeed_Plugin(m_schip.kruissnelheid, -1)), nullptr}};
   for (auto& v : velden) {
-    g->Add(new wxStaticText(&dlg, wxID_ANY, U(v.label)), 0, wxALIGN_CENTER_VERTICAL);
+    g->Add(new wxStaticText(&dlg, wxID_ANY, v.label), 0, wxALIGN_CENTER_VERTICAL);
     v.ctrl = new wxTextCtrl(&dlg, wxID_ANY, v.waarde);
     g->Add(v.ctrl, 1, wxEXPAND);
   }
   auto* hoofd = new wxBoxSizer(wxVERTICAL);
   hoofd->Add(g, 1, wxEXPAND | wxALL, 12);
-  hoofd->Add(new wxStaticText(&dlg, wxID_ANY,
-                              U("Vergunningen: plaatsnamen, gescheiden door komma's (bijv. Tilburg).")),
-             0, wxLEFT | wxRIGHT, 12);
+  auto* uitleg = new wxStaticText(
+      &dlg, wxID_ANY,
+      U("Hoogte: zoals je normaal vaart (bijv. met staande mast).\n"
+        "Kruiphoogte: met alles gestreken (mast, tent, bimini); leeg als je niets kunt strijken.\n"
+        "De planner rekent met de laagste van de twee en meldt waar je op kruiphoogte moet."));
+  uitleg->SetForegroundColour(wxSystemSettings::GetColour(wxSYS_COLOUR_GRAYTEXT));
+  hoofd->Add(uitleg, 0, wxLEFT | wxRIGHT, 12);
   hoofd->Add(dlg.CreateStdDialogButtonSizer(wxOK | wxCANCEL), 0, wxEXPAND | wxALL, 12);
   dlg.SetSizerAndFit(hoofd);
   if (dlg.ShowModal() != wxID_OK) return;
   auto lees = [](wxTextCtrl* t, double standaard) {
-    wxString s = t->GetValue();
+    wxString s = t->GetValue().Strip(wxString::both);
     s.Replace(",", ".");
     double v;
     return s.ToCDouble(&v) && v > 0 ? v : standaard;
@@ -320,16 +330,17 @@ void VaarroutePi::BewerkSchip() {
   m_schip.lengte = lees(velden[1].ctrl, m_schip.lengte);
   m_schip.breedte = lees(velden[2].ctrl, m_schip.breedte);
   m_schip.hoogte = lees(velden[3].ctrl, m_schip.hoogte);
-  m_schip.diepgang = lees(velden[4].ctrl, m_schip.diepgang);
-  m_schip.kruissnelheid = lees(velden[5].ctrl, m_schip.kruissnelheid);
-  m_schip.vergunningen = wxSplit(velden[6].ctrl->GetValue(), ',');
-  for (auto& v : m_schip.vergunningen) v = v.Strip(wxString::both);
+  m_schip.kruiphoogte = lees(velden[4].ctrl, 0);
+  if (m_schip.kruiphoogte >= m_schip.hoogte) m_schip.kruiphoogte = 0;
+  m_schip.diepgang = lees(velden[5].ctrl, m_schip.diepgang);
+  double kn = fromUsrSpeed_Plugin(lees(velden[6].ctrl, toUsrSpeed_Plugin(m_schip.kruissnelheid, -1)), -1);
+  if (kn > 0) m_schip.kruissnelheid = kn;
   BewaarSchip();
   if (m_paneel) m_paneel->ToonSchip();
 }
 
 bool VaarroutePi::MijnPositie(double* lat, double* lon) const {
-  if (!m_pos_ok) return false;
+  if (!m_pos_ok || wxGetLocalTimeMillis() - m_pos_tijd > 60000) return false;
   *lat = m_pos_lat;
   *lon = m_pos_lon;
   return true;
@@ -524,9 +535,10 @@ void VaarroutePi::Teken(piDC& dc, PlugIn_ViewPort* vp, int canvas_ix) {
     GetCanvasPixLL(vp, &p, o.lat, o.lon);
     if (p.x < -20 || p.y < -20 || p.x > vp->pix_width + 20 || p.y > vp->pix_height + 20)
       continue;
-    wxColour kleur = o.laag == 1 ? wxColour(226, 75, 74)
-                     : o.laag == 2 ? wxColour(239, 159, 39)
-                     : (o.status != "vrij" || o.soort == "sluis") ? wxColour(127, 119, 221)
+    wxColour kleur = o.status == "kruip" ? KLEUR_KRUIP
+                     : o.laag == 1 ? KLEUR_ACTIE
+                     : o.laag == 2 ? KLEUR_WETEN
+                     : (o.status != "vrij" || o.soort == "sluis") ? KLEUR_OBJECT
                                                                   : wxColour(150, 150, 150);
     if (o.km < km) kleur = wxColour(190, 190, 190);
     dc.SetPen(wxPen(*wxWHITE, 2));

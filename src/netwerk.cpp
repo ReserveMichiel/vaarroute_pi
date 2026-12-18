@@ -126,6 +126,101 @@ bool InRing(double x, double y, const std::vector<LL>& r) {
   return binnen;
 }
 
+
+// --- bedieningstijden -------------------------------------------------------
+
+wxDateTime Pasen(int j) {
+  int a = j % 19, b = j / 100, c = j % 100, d = b / 4, e = b % 4, f = (b + 8) / 25;
+  int g = (b - f + 1) / 3, h = (19 * a + b - d - g + 15) % 30, i = c / 4, k = c % 4;
+  int l = (32 + 2 * e + 2 * i - h - k) % 7, m = (a + 11 * h + 22 * l) / 451;
+  int maand = (h + l - 7 * m + 114) / 31, dag = (h + l - 7 * m + 114) % 31 + 1;
+  return wxDateTime(dag, (wxDateTime::Month)(maand - 1), j);
+}
+
+bool IsFeestdag(const wxDateTime& d) {
+  int j = d.GetYear();
+  wxDateTime p = Pasen(j);
+  for (int n : {0, 1, 39, 49, 50})
+    if (d.IsSameDate(p + wxDateSpan::Days(n))) return true;
+  int m = d.GetMonth(), dag = d.GetDay();
+  if ((m == 0 && dag == 1) || (m == 11 && (dag == 25 || dag == 26))) return true;
+  wxDateTime kd(27, wxDateTime::Apr, j);  // Koningsdag; op zondag een dag eerder
+  if (kd.GetWeekDay() == wxDateTime::Sun) kd -= wxDateSpan::Day();
+  if (d.IsSameDate(kd)) return true;
+  return j % 5 == 0 && m == 4 && dag == 5;  // Bevrijdingsdag (lustrum)
+}
+
+wxString Klok(int min) { return wxString::Format("%02d:%02d", min / 60, min % 60); }
+
+wxString CodeTekst(const wxString& c) {
+  static const std::map<wxString, const char*> t = {
+      {"VERZ", "op verzoek"},     {"BVAF", "vooraf aanvragen"}, {"ZELF", "zelfbediening"},
+      {"KONV", "in konvooi"},     {"OPEN", "staat open"},       {"RECR", "alleen recreatievaart"},
+      {"BERP", "op afroep"},      {"KAN", "kan bediend worden"}, {"ETAA", "op ETA"},
+      {"FACO", "facultatief"}};
+  auto it = t.find(c);
+  return it == t.end() ? wxString() : U(it->second);
+}
+
+const char* MND[12] = {"jan", "feb", "mrt", "apr", "mei", "jun",
+                       "jul", "aug", "sep", "okt", "nov", "dec"};
+const char* WDAG[7] = {"ma", "di", "wo", "do", "vr", "za", "zo"};
+
+wxString KorteDatum(const wxDateTime& d) {
+  return wxString::Format("%d %s", d.GetDay(), MND[d.GetMonth()]);
+}
+
+wxString Reeks(const wxDateTime& a, const wxDateTime& b) {
+  if (a.IsSameDate(b)) return KorteDatum(a);
+  if (a.GetMonth() == b.GetMonth())
+    return wxString::Format("%d", a.GetDay()) + U("–") + KorteDatum(b);
+  return KorteDatum(a) + U(" – ") + KorteDatum(b);
+}
+
+int Weekdag(const wxDateTime& d) { return ((int)d.GetWeekDay() + 6) % 7; }  // ma = 0
+
+/// "ma–vr", "za, zo", "ma–wo, vr"
+wxString Weekdagen(unsigned bits) {
+  wxString uit;
+  for (int d = 0; d < 7;) {
+    if (!(bits & (1u << d))) {
+      d++;
+      continue;
+    }
+    int e = d;
+    while (e + 1 < 7 && (bits & (1u << (e + 1)))) e++;
+    if (!uit.IsEmpty()) uit += ", ";
+    uit += e - d >= 2 ? wxString(WDAG[d]) + U("–") + WDAG[e]
+           : e > d    ? wxString(WDAG[d]) + ", " + WDAG[e]
+                      : wxString(WDAG[d]);
+    d = e + 1;
+  }
+  return uit;
+}
+
+/// Eerste telefoonnummer in een tekst, bijv. "071-5219675" of "088 - 619 12 55".
+wxString Telefoonnummer(const wxString& t) {
+  for (size_t i = 0; i < t.length(); i++) {
+    if (t[i] != '0' || (i > 0 && wxIsdigit(t[i - 1]))) continue;
+    wxString n;
+    int cijfers = 0;
+    size_t k = i;
+    for (; k < t.length() && cijfers < 10; k++) {
+      wxUniChar c = t[k];
+      if (wxIsdigit(c)) {
+        cijfers++;
+        n += c;
+      } else if (c == ' ' || c == '-' || c == 0x2013) {
+        if (!n.IsEmpty() && wxIsdigit(n.Last())) n += c == ' ' ? ' ' : '-';
+      } else {
+        break;
+      }
+    }
+    if (cijfers == 10 && !(k < t.length() && wxIsdigit(t[k]))) return n.Trim();
+  }
+  return "";
+}
+
 }  // namespace
 
 double Haversine(const LL& a, const LL& b) {
@@ -307,6 +402,56 @@ bool Netwerk::Laad(const wxString& map, wxString* fout) {
       for (int i = 0; i < c.Size(); i++) polygoon(c[i]);
     if (!s.polygonen.empty()) m_sectoren.push_back(s);
   }, nullptr);
+
+  // bedieningstijden (dataservice; optioneel)
+  m_regimes.clear();
+  for (int pagina = 0;; pagina++) {
+    wxString pad = map + wxFileName::GetPathSeparator() + wxString::Format("bediening.%d.json", pagina);
+    if (!wxFileExists(pad)) break;
+    wxFFile f(pad, "rb");
+    wxString tekst;
+    if (!f.IsOpened() || !f.ReadAll(&tekst, wxConvUTF8)) break;
+    wxJSONReader lezer;
+    wxJSONValue j;
+    lezer.Parse(tekst, &j);
+    wxJSONValue res = j["Result"];
+    for (int i = 0; i < res.Size(); i++) {
+      wxJSONValue o = res[i];
+      Regime r;
+      r.naam = Str(o["Name"]);
+      r.note = Str(o["Note"]);
+      r.aanmelden = (int)Num(o["SignInPeriod"], 0);
+      wxJSONValue per = o["OperatingPeriods"];
+      for (int k = 0; k < per.Size(); k++) {
+        wxJSONValue pk = per[k];
+        Bedienperiode bp;
+        bp.start = Str(pk["Start"]);
+        bp.eind = Str(pk["End"]);
+        bp.note = Str(pk["Note"]);
+        wxJSONValue rg = pk["OperatingRules"];
+        for (int m = 0; m < rg.Size(); m++) {
+          wxJSONValue x = rg[m];
+          Bedienregel b;
+          const double NUL = 946681200000.0;  // 1-1-2000 00:00 CET: tijden zijn op die dag
+          b.van = (int)std::lround((Num(x["From"], NUL) - NUL) / 60000.0);
+          b.tot = (int)std::lround((Num(x["To"], NUL) - NUL) / 60000.0);
+          b.van = std::max(0, std::min(b.van, 24 * 60));
+          b.tot = std::max(0, std::min(b.tot, 24 * 60));
+          if (b.tot >= 24 * 60 - 1) b.tot = 24 * 60;
+          static const char* DAG[7] = {"IsMonday", "IsTuesday", "IsWednesday", "IsThursday",
+                                       "IsFriday", "IsSaturday", "IsSunday"};
+          for (int d = 0; d < 7; d++)
+            if (x[DAG[d]].IsBool() && x[DAG[d]].AsBool()) b.dagen |= 1u << d;
+          b.feestdag = x["IsHoliday"].IsBool() && x["IsHoliday"].AsBool();
+          b.code = Str(x["Recommendation"]);
+          bp.regels.push_back(b);
+        }
+        r.perioden.push_back(bp);
+      }
+      long id = Id(o["Id"]);
+      if (id) m_regimes[id] = std::move(r);
+    }
+  }
   return true;
 }
 
@@ -342,7 +487,17 @@ void Netwerk::Beoordeel(const Vak& v, const Schip& s, bool* ok, std::vector<Punt
       } maten[] = {{m.lengte, s.lengte, "lengte"},
                    {m.breedte, s.breedte, "breedte"},
                    {m.diepgang, s.diepgang, "diepgang"},
-                   {m.hoogte, s.hoogte, "hoogte"}};
+                   {m.hoogte, s.Laagst(), "hoogte"}};
+      if (m.hoogte >= 0 && m.hoogte >= s.Laagst() && m.hoogte < s.hoogte) {
+        Punt p;  // alleen met gestreken mast/tent
+        p.soort = Punt::TRAJECT;
+        p.status = Punt::KRUIP;
+        p.vak = v.id;
+        p.hoogte = m.hoogte;
+        p.naam = Vaarwegnaam(v.id) + ": max. hoogte " + G(m.hoogte) + " m";
+        p.xy = v.lijn[v.lijn.size() / 2];
+        punten->push_back(p);
+      }
       for (const auto& x : maten) {
         if (x.grens >= 0 && x.grens < x.maat) {
           *ok = false;
@@ -366,8 +521,12 @@ void Netwerk::Beoordeel(const Vak& v, const Schip& s, bool* ok, std::vector<Punt
       long pid = kv.first.second;
       const auto& ops = kv.second;
       gezien.insert(pid);
+      // per opening: wat is er nodig? lager getal = beter
+      //  0 vrij (past met staande mast), 1 kruiphoogte, 2 krap, 3 kruiphoogte en krap,
+      //  4 hoogte onbekend (vast), 5 moet open
       const Opening* beste = nullptr;
-      bool beste_open = false, beste_onbekend = false, beste_krap = false;
+      int beste_rang = 99;
+      const double hs = s.hoogte, hk = s.Laagst(), mh = s.marge_hoogte;
       for (const auto& o : ops) {
         double breed = o.breedte >= 0 ? o.breedte : 99;
         if (breed < s.breedte + s.marge_breedte) continue;
@@ -379,15 +538,24 @@ void Netwerk::Beoordeel(const Vak& v, const Schip& s, bool* ok, std::vector<Punt
           h = 99;
           vast = true;
         }
-        bool past_dicht = h >= 0 && h >= s.hoogte;
-        bool krap = past_dicht && h < s.hoogte + s.marge_hoogte;
-        if (vast && !past_dicht && h >= 0) continue;
-        bool moet_open = !vast && !past_dicht;
-        if (!beste || (beste_open && !moet_open)) {
+        int rang;
+        if (h < 0)
+          rang = vast ? 4 : 5;
+        else if (h >= hs + mh)
+          rang = 0;
+        else if (hk < hs && h >= hk + mh)
+          rang = 1;
+        else if (h >= hs)
+          rang = 2;  // kan niet lager: krap
+        else if (h >= hk)
+          rang = 3;
+        else if (vast)
+          continue;  // past niet
+        else
+          rang = 5;
+        if (rang < beste_rang) {
           beste = &o;
-          beste_open = moet_open;
-          beste_onbekend = h < 0;
-          beste_krap = krap;
+          beste_rang = rang;
         }
       }
       const Kunstwerk* brug = nullptr;
@@ -420,10 +588,10 @@ void Netwerk::Beoordeel(const Vak& v, const Schip& s, bool* ok, std::vector<Punt
         p.breedte = maxb;
         p.type = hoogste->type;
       } else {
-        p.status = beste_open ? Punt::MOET_OPEN
-                   : beste_onbekend ? Punt::ONBEKEND
-                   : beste_krap ? Punt::KRAP
-                                : Punt::VRIJ;
+        static const Punt::Status RANG[] = {Punt::VRIJ, Punt::KRUIP, Punt::KRAP,
+                                            Punt::KRUIP, Punt::ONBEKEND, Punt::MOET_OPEN};
+        p.status = RANG[beste_rang];
+        p.krap = beste_rang == 3;
         p.xy = beste->xy;
         p.isrs = beste->isrs;
         p.type = beste->type;
@@ -814,6 +982,223 @@ void Netwerk::ObjectKaart(const Punt& p, Object* o) const {
   voeg("Vaarweg", Vaarwegnaam(p.vak));
 }
 
+// ---------------------------------------------------------------------------
+// Bedieningstijden in de reisperiode
+
+bool Netwerk::OpDag(const Regime& r, const wxDateTime& dag, std::vector<Bedienregel>* tijden,
+                    wxString* periode_note, int* periode) const {
+  tijden->clear();
+  if (periode) *periode = -1;
+  wxString md = wxString::Format("%02d%02d", dag.GetMonth() + 1, dag.GetDay());
+  bool feest = IsFeestdag(dag);
+  unsigned bit = 1u << Weekdag(dag);
+  for (size_t pi = 0; pi < r.perioden.size(); pi++) {
+    const auto& per = r.perioden[pi];
+    bool in = per.start <= per.eind ? (per.start <= md && md <= per.eind)
+                                    : (md >= per.start || md <= per.eind);
+    if (!in) continue;
+    *periode_note = per.note;
+    if (periode) *periode = (int)pi;
+    std::vector<const Bedienregel*> regels;
+    for (const auto& rg : per.regels)
+      if (feest ? rg.feestdag : (rg.dagen & bit) != 0) regels.push_back(&rg);
+    if (feest && regels.empty())  // geen aparte feestdagregel: gewone weekdag
+      for (const auto& rg : per.regels)
+        if (rg.dagen & bit) regels.push_back(&rg);
+    for (const auto* rg : regels)
+      if (rg->code != "GEEN") tijden->push_back(*rg);
+    std::sort(tijden->begin(), tijden->end(),
+              [](const Bedienregel& a, const Bedienregel& b) { return a.van < b.van; });
+    return true;
+  }
+  periode_note->clear();
+  return true;
+}
+
+void Netwerk::Bediening(const Punt& p, const wxString& start, const wxString& eind,
+                        Object* o) const {
+  if (!p.object || !p.object->bediening) return;
+  auto it = m_regimes.find(p.object->bediening);
+  if (it == m_regimes.end()) return;
+  const Regime& r = it->second;
+
+  wxDateTime a, b;
+  if (!a.ParseISODate(start)) a = wxDateTime::Today();
+  if (!b.ParseISODate(eind) || b < a) b = a;
+  if ((b - a).GetDays() > 92) b = a + wxDateSpan::Days(92);
+
+  // tekst per dag
+  struct Dag {
+    wxDateTime d;
+    wxString tekst;
+    int periode;
+    bool feest;
+  };
+  std::vector<Dag> dagen;
+  std::set<wxString> codes;
+  wxString notes;
+  int geen = 0;
+  for (wxDateTime d = a; d <= b; d += wxDateSpan::Day()) {
+    std::vector<Bedienregel> t;
+    wxString pn;
+    int per = -1;
+    OpDag(r, d, &t, &pn, &per);
+    pn.Replace("\n", " ");
+    pn = pn.Strip(wxString::both);
+    if (!pn.IsEmpty() && !notes.Contains(pn)) notes += " " + pn;
+    wxString tekst;
+    for (const auto& rg : t) {
+      if (!tekst.IsEmpty()) tekst += ", ";
+      tekst += rg.van == 0 && rg.tot >= 24 * 60 ? wxString("hele dag")
+                                                : Klok(rg.van) + U("–") + Klok(rg.tot);
+      wxString c = CodeTekst(rg.code);
+      if (!c.IsEmpty()) tekst += " (" + c + ")";
+      codes.insert(rg.code);
+    }
+    if (t.empty()) {
+      tekst = "geen bediening";
+      geen++;
+      // eerste zin van de toelichting, bijv. "Alleen bediening voor vergunninghouders."
+      wxString zin = pn;
+      for (size_t k = 0; k + 1 < zin.length(); k++) {  // tot de eerste ". " (niet na "tel")
+        if (zin[k] != '.' || zin[k + 1] != ' ') continue;
+        if (k >= 3 && zin.Mid(k - 3, 3).Lower() == "tel") continue;
+        zin = zin.Left(k);
+        break;
+      }
+      if (zin.EndsWith(".")) zin.RemoveLast();
+      if (!zin.IsEmpty() && zin.length() <= 120) tekst += U(" – ") + zin;
+    }
+    dagen.push_back({d, tekst, per, IsFeestdag(d)});
+  }
+  const int n = (int)dagen.size();
+
+  // samenvatten: blokken waarin elke weekdag steeds dezelfde bediening heeft
+  // (feestdagen tellen niet mee en worden als uitzondering genoemd)
+  std::vector<std::pair<int, int>> blokken;  // eerste, laatste dag
+  {
+    std::map<int, wxString> patroon;
+    for (int i = 0; i < n; i++) {
+      int wd = Weekdag(dagen[i].d);
+      bool nieuw = blokken.empty();
+      if (!nieuw && !dagen[i].feest) {
+        auto it = patroon.find(wd);
+        nieuw = it != patroon.end() && it->second != dagen[i].tekst;
+      }
+      if (nieuw) {
+        blokken.push_back({i, i});
+        patroon.clear();
+      } else {
+        blokken.back().second = i;
+      }
+      if (!dagen[i].feest) patroon[wd] = dagen[i].tekst;
+    }
+  }
+  for (const auto& [v, t] : blokken) {
+    std::map<int, std::set<wxString>> per_wd;  // gewone dagen
+    for (int i = v; i <= t; i++)
+      if (!dagen[i].feest) per_wd[Weekdag(dagen[i].d)].insert(dagen[i].tekst);
+    bool weekpatroon = true;
+    for (const auto& kv : per_wd)
+      if (kv.second.size() != 1) weekpatroon = false;
+    wxString regel;
+    if (weekpatroon) {
+      std::vector<wxString> volgorde;
+      std::map<wxString, unsigned> bits;
+      for (int wd = 0; wd < 7; wd++) {
+        auto it = per_wd.find(wd);
+        if (it == per_wd.end()) continue;
+        const wxString& x = *it->second.begin();
+        if (!bits.count(x)) volgorde.push_back(x);
+        bits[x] |= 1u << wd;
+      }
+      bool een_dag = v == t;
+      for (const auto& x : volgorde) {
+        if (!regel.IsEmpty()) regel += "; ";
+        if (volgorde.size() == 1 && per_wd.size() == 7)
+          regel += "elke dag " + x;
+        else
+          regel += (een_dag ? wxString() : Weekdagen(bits[x]) + " ") + x;
+      }
+      for (int i = v; i <= t; i++) {  // feestdagen met afwijkende bediening
+        if (!dagen[i].feest) continue;
+        auto it = per_wd.find(Weekdag(dagen[i].d));
+        if (it != per_wd.end() && *it->second.begin() == dagen[i].tekst) continue;
+        regel += "; " + KorteDatum(dagen[i].d) + " (feestdag) " + dagen[i].tekst;
+      }
+    } else {
+      for (int i = v; i <= t;) {
+        int e = i;
+        while (e < t && dagen[e + 1].tekst == dagen[i].tekst) e++;
+        if (!regel.IsEmpty()) regel += "; ";
+        regel += Reeks(dagen[i].d, dagen[e].d) + " " + dagen[i].tekst;
+        i = e + 1;
+      }
+    }
+    if (blokken.size() > 1 || n == 1) regel = Reeks(dagen[v].d, dagen[t].d) + ": " + regel;
+    if (o->wanneer.size() >= 5) {
+      o->wanneer.Add(U("…"));
+      break;
+    }
+    o->wanneer.Add(regel);
+  }
+
+  // moet er gebeld of aangevraagd worden?
+  // Sterk: aanmeldtermijn, code 'vooraf aanvragen'/'op afroep', of 'afroep'/'van tevoren'.
+  // Anders alleen als de toelichting om aanvragen vraagt én er een nummer in staat
+  // (aanmelden via de marifoon of 'buiten bedientijden op aanvraag' is gewone bediening).
+  wxString tekst_regime = r.note + " " + notes;
+  wxString alles = (r.naam + " " + tekst_regime + " " + p.object->note).Lower();
+  bool sterk = r.aanmelden > 0 || codes.count("BVAF") || codes.count("BERP");
+  for (const char* k : {"afroep", "tevoren", "te voren"})
+    if (alles.Contains(k)) sterk = true;
+  wxString tel = Telefoonnummer(tekst_regime);
+  bool vraagt = false;
+  for (const char* k : {"aanvraag", "aanvragen", "aanmelding", "aanmelden", "op verzoek"})
+    if (tekst_regime.Lower().Contains(k)) vraagt = true;
+  bool aanvragen = sterk || (vraagt && !tel.IsEmpty());
+  bool buiten = BuitenGebruik(alles);
+  bool geen_tijden = alles.Contains("geen bedientijden beschikbaar");
+  if (tel.IsEmpty()) tel = p.object->telefoon;
+
+  wxString wat;
+  int laag = 0;
+  bool bellen = false;
+  if (geen == n) {
+    if (!buiten && (aanvragen || vraagt || ((!tel.IsEmpty() || !r.note.IsEmpty()) && !geen_tijden))) {
+      wat = U("Alleen op aanvraag – bellen");
+      bellen = true;
+    } else {
+      wat = buiten ? U("Buiten gebruik") : U("Geen bediening in de reisperiode");
+    }
+    laag = 1;
+  } else if (aanvragen) {
+    wat = U("Bediening op aanvraag – bellen");
+    laag = 1;
+    bellen = true;
+  } else if (geen > 0) {
+    wat = U("Niet elke dag bediend");
+    laag = 2;
+  }
+  if (bellen) {
+    if (r.aanmelden > 0) wat += wxString::Format(U(" · %d uur van tevoren"), r.aanmelden);
+    if (!tel.IsEmpty()) wat += U(" · tel. ") + tel;
+  }
+  if (laag) {
+    if (o->laag == 0 || laag < o->laag) o->laag = laag;
+    o->melding = o->melding.IsEmpty() ? wat : o->melding + U(" · ") + wat;
+  }
+  if (bellen) {
+    wxString aanvraag = tel.IsEmpty() ? wxString("bellen") : U("tel. ") + tel;
+    if (r.aanmelden > 0) aanvraag += wxString::Format(U(", %d uur van tevoren"), r.aanmelden);
+    o->kaart.insert(o->kaart.begin(), {"Aanvragen", aanvraag});
+  }
+  wxString toelichting = tekst_regime.Strip(wxString::both);
+  toelichting.Replace("\n", " ");
+  if (toelichting.length() > 400) toelichting = toelichting.Left(400) + U("…");
+  if (!toelichting.IsEmpty()) o->kaart.push_back({"Bediening", toelichting});
+}
+
 Reis Netwerk::Plan(const LL& van, const LL& naar, const Schip& s, const std::vector<LL>& via,
                    const wxArrayString& via_vaarweg, const wxString& start,
                    const wxString& eind) const {
@@ -823,13 +1208,11 @@ Reis Netwerk::Plan(const LL& van, const LL& naar, const Schip& s, const std::vec
   reis.gemaakt = wxDateTime::Now().FormatISOCombined();
   const wxString maal = U(" × ");
   reis.schip = Getal(s.lengte, 2) + maal + Getal(s.breedte, 2) + maal + Getal(s.hoogte, 2) + " m";
+  if (s.KanStrijken()) reis.schip += " (kruiphoogte " + Getal(s.Laagst(), 2) + " m)";
 
   std::vector<Gevonden> alle = Routes(van, naar, s, via, via_vaarweg, 3, true);
-  // kortste route zonder scheepsfilter: tonen als die korter is maar niet kan
-  auto kort = Routes(van, naar, s, via, via_vaarweg, 1, false);
-  double beste = 1e18;
-  for (const auto& g : alle) beste = std::min(beste, g.km);
-  if (!kort.empty() && kort[0].km < beste - 1.0) alle.push_back(kort[0]);
+  // Geen enkele route past: dan de kortste tonen, met wat er blokkeert.
+  if (alle.empty()) alle = Routes(van, naar, s, via, via_vaarweg, 1, false);
 
   for (const auto& g : alle) {
     Route r;
@@ -862,13 +1245,14 @@ Reis Netwerk::Plan(const LL& van, const LL& naar, const Schip& s, const std::vec
     int redenen = 0, meer = 0;
     std::set<std::pair<wxString, long>> gezien;
     for (const auto& [p, km] : g.punten) {
-      if (p.soort == Punt::TRAJECT && p.status != Punt::BLOKKEERT) continue;
+      if (p.soort == Punt::TRAJECT && p.status != Punt::BLOKKEERT && p.status != Punt::KRUIP)
+        continue;
       if (!gezien.insert({p.naam, std::lround(km * 10)}).second) continue;  // dubbelen
       Object o;
       o.km = km;
       o.naam = p.naam;
       o.soort = p.soort == Punt::SLUIS ? "sluis" : p.soort == Punt::BRUG ? "brug" : "traject";
-      static const char* ST[] = {"vrij", "open", "krap", "onbekend", "blokkeert"};
+      static const char* ST[] = {"vrij", "open", "krap", "onbekend", "blokkeert", "kruip"};
       o.status = ST[p.status];
       o.hoogte = std::fabs(p.hoogte - 2.92) < 1e-6 ? -1 : p.hoogte;
       o.lat = p.xy.lat;
@@ -881,8 +1265,9 @@ Reis Netwerk::Plan(const LL& van, const LL& naar, const Schip& s, const std::vec
         o.laag = 1;
         if (p.soort == Punt::BRUG) {
           wxString d;
-          if (p.hoogte >= 0 && p.hoogte < s.hoogte + s.marge_hoogte)
-            d = "doorvaarthoogte " + G(p.hoogte) + " m, nodig " + G(s.hoogte + s.marge_hoogte) + " m";
+          if (p.hoogte >= 0 && p.hoogte < s.Laagst() + s.marge_hoogte)
+            d = "doorvaarthoogte " + G(p.hoogte) + " m, nodig " + G(s.Laagst() + s.marge_hoogte) +
+                " m";
           if (p.breedte >= 0 && p.breedte < s.breedte + s.marge_breedte)
             d += (d.IsEmpty() ? "" : ", ") + wxString("breedte ") + G(p.breedte) + " m, nodig " +
                  G(s.breedte + s.marge_breedte) + " m";
@@ -899,14 +1284,19 @@ Reis Netwerk::Plan(const LL& van, const LL& naar, const Schip& s, const std::vec
         else
           meer++;
         redenen++;
+      } else if (p.status == Punt::KRUIP) {
+        o.laag = 1;
+        o.melding = "Boot op kruiphoogte maken" + U(" · doorvaarthoogte ") + G(p.hoogte) + " m";
+        if (p.krap) o.melding += ", krap bij " + G(s.Laagst()) + " m";
       } else if (p.status == Punt::KRAP) {
         o.laag = 2;
-        o.melding = "krap: " + G(p.hoogte) + " m bij " + G(s.hoogte) + " m hoogte";
+        o.melding = "krap: " + G(p.hoogte) + " m bij " + G(s.Laagst()) + " m hoogte";
       } else if (p.status == Punt::ONBEKEND && p.soort == Punt::BRUG) {
         o.laag = 2;
         o.melding = "doorvaarthoogte onbekend";
       }
       ObjectKaart(p, &o);
+      if (p.status == Punt::MOET_OPEN || p.soort == Punt::SLUIS) Bediening(p, start, eind, &o);
       r.objecten.push_back(o);
     }
     if (meer) r.redenen.Add(wxString::Format("en nog %d andere", meer));

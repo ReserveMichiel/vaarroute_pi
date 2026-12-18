@@ -19,6 +19,7 @@ struct Laag {
   const char* velden;
   bool geometrie;
   double vereenvoudig;  // graden; 0 = niet
+  bool dataservice = false;  // bedieningstijden: andere bron, mag ontbreken
 };
 
 /// De lagen die de plugin gebruikt (zie ook downloadplan.py).
@@ -40,7 +41,10 @@ public:
   wxDateTime LaatsteControle() const;
   /// Pad van de bestanden van een laag (één per pagina), in volgorde.
   wxArrayString Bestanden(const wxString& laag) const;
+  /// Alle lagen die nodig zijn om te plannen zijn er.
   bool Compleet() const;
+  /// Ook de aanvullende lagen (bedieningstijden) zijn er.
+  bool AllesAanwezig() const;
 
   /// Wordt aangeroepen bij elke statuswijziging (tekst voor het paneel) en
   /// met klaar=true aan het eind (ook bij een fout).
@@ -71,4 +75,5 @@ private:
   int m_pagina = 0;
   wxString m_huidig_bestand;
   bool m_vernieuwd = false;
+  bool m_geforceerd = false;
 };

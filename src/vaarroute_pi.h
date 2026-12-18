@@ -99,6 +99,7 @@ private:
   double m_cursor_lat = 0, m_cursor_lon = 0;
   double m_pos_lat = 0, m_pos_lon = 0;
   bool m_pos_ok = false;
+  wxLongLong m_pos_tijd = 0;  // ms; een positie ouder dan een minuut telt niet
   int m_menu_start = -1, m_menu_via = -1, m_menu_eind = -1;
   wxTimer m_start_timer;
 };

@@ -18,7 +18,7 @@
 
 namespace {
 
-enum Icoon { IC_ROOD, IC_ORANJE, IC_PAARS, IC_GRIJS, IC_BLAUW, IC_LEEG };
+enum Icoon { IC_ROOD, IC_ORANJE, IC_PAARS, IC_GRIJS, IC_BLAUW, IC_LEEG, IC_TEAL };
 
 wxBitmap Bolletje(const wxColour& kleur, int maat) {
   wxBitmap bmp(maat, maat, 32);
@@ -72,6 +72,24 @@ const wxColour GEKOZEN_ACHTERGROND(228, 222, 255);
 
 }  // namespace
 
+// Eenheden zoals ingesteld in OpenCPN (Opties → Weergave → Eenheden).
+wxString AfstandEenheid() {
+  wxString u = getUsrDistanceUnit_Plugin(-1);
+  return u.IsEmpty() || u == "NMi" ? wxString("NM") : u;
+}
+wxString Afstand(double km, int decimalen) {
+  return Getal(toUsrDistance_Plugin(km / 1.852, -1), decimalen) + " " + AfstandEenheid();
+}
+wxString SnelheidEenheid() {
+  wxString u = getUsrSpeedUnit_Plugin(-1);
+  if (u.IsEmpty() || u == "kts") return "kn";
+  if (u == "km/h") return "km/u";
+  return u;
+}
+wxString Snelheid(double kn) {
+  return Getal(toUsrSpeed_Plugin(kn, -1), 1) + " " + SnelheidEenheid();
+}
+
 // ---------------------------------------------------------------------------
 // Opbouw van het paneel
 
@@ -109,12 +127,9 @@ RoutePaneel::RoutePaneel(wxWindow* ouder, VaarroutePi* plugin)
 
   int maat = FromDIP(14);
   m_iconen = new wxImageList(maat, maat, true);
-  m_iconen->Add(Bolletje(wxColour(226, 75, 74), maat));
-  m_iconen->Add(Bolletje(wxColour(239, 159, 39), maat));
-  m_iconen->Add(Bolletje(wxColour(127, 119, 221), maat));
-  m_iconen->Add(Bolletje(wxColour(179, 179, 179), maat));
-  m_iconen->Add(Bolletje(wxColour(24, 95, 165), maat));
-  m_iconen->Add(Bolletje(wxNullColour, maat));
+  for (const wxColour& k : {KLEUR_ACTIE, KLEUR_KRUIP, KLEUR_OBJECT, wxColour(179, 179, 179),
+                            wxColour(24, 95, 165), wxNullColour, KLEUR_WETEN})
+    m_iconen->Add(Bolletje(k, maat));
 
   // 1. Gepasseerde objecten: groeit mee als hij open is
   m_gep = MaakBoom(ID_GEP);
@@ -171,10 +186,21 @@ RoutePaneel::RoutePaneel(wxWindow* ouder, VaarroutePi* plugin)
   Bind(wxEVT_BUTTON, &RoutePaneel::OnPlan, this, ID_PLAN);
   Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { m_plugin->BewerkSchip(); }, ID_SCHIP);
   Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
-    m_van = PlanPunt();
-    m_van.gps = true;
-    m_van.gezet = true;
-    VulPlanblok();
+    // actuele positie invullen als de GPS een positie heeft, anders melden
+    double lat, lon;
+    if (m_plugin->MijnPositie(&lat, &lon)) {
+      m_van = PlanPunt();
+      m_van.gezet = true;
+      m_van.eigen = true;
+      m_van.p = LL{lon, lat};
+      m_plan_melding->SetLabel("");
+      VulPlanblok();
+    } else {
+      m_van_label->SetLabel("positie onbekend");
+      m_plan_melding->SetLabel(U("Positie onbekend: geen GPS-positie ontvangen. Kies de start met rechts klikken op de kaart."));
+      m_plan_melding->Wrap(std::max(FromDIP(150), GetClientSize().GetWidth() - FromDIP(24)));
+    }
+    Layout();
     m_plugin->Herteken();
   }, ID_GPS);
   Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
@@ -230,7 +256,7 @@ wxString RoutePaneel::TijdTot(double km) const {
 
 wxString RoutePaneel::KopTekst(int i, Soort soort) const {
   const Object& o = m_reis->routes[m_route].objecten[i];
-  wxString afstand = Getal(std::max(0.0, o.km - m_km)) + " km";
+  wxString afstand = Afstand(std::max(0.0, o.km - m_km));
   switch (soort) {
     case KOP_GEPASSEERD: return o.naam;
     case KOP_EERST: return U("▶ ") + afstand + U(" · ") + TijdTot(o.km - m_km) + U(" · ") + o.naam;
@@ -243,12 +269,12 @@ wxString RoutePaneel::SectorTekst(int i, Soort soort) const {
   switch (soort) {
     case SECTOR_NU:
       return "Uitluisteren marifoon " + s.kanaal + U(" · nog ") +
-             Getal(std::max(0.0, s.tot_km - m_km)) + " km";
+             Afstand(std::max(0.0, s.tot_km - m_km));
     case SECTOR_STRAKS:
-      return "Over " + Getal(std::max(0.0, s.van_km - m_km)) + " km: marifoon " + s.kanaal +
+      return "Over " + Afstand(std::max(0.0, s.van_km - m_km)) + ": marifoon " + s.kanaal +
              U(" · ") + s.naam;
     default:
-      return Getal(std::max(0.0, s.van_km - m_km)) + U(" km · ") + s.naam + U(" · marifoon ") +
+      return Afstand(std::max(0.0, s.van_km - m_km)) + U(" · ") + s.naam + U(" · marifoon ") +
              s.kanaal;
   }
 }
@@ -306,17 +332,20 @@ wxString RoutePaneel::Inkorten(const wxString& tekst, int diepte, bool vet) cons
 }
 
 void RoutePaneel::VoegRegelsToe(wxTreeCtrl* boom, wxTreeItemId ouder, const wxString& tekst,
-                                int diepte) {
+                                int diepte, const wxColour& kleur) {
   // vervolgregels springen in, zodat zichtbaar is waar een nieuw gegeven begint
+  auto voeg = [&](const wxString& t) {
+    auto id = boom->AppendItem(ouder, t, IC_LEEG, IC_LEEG, new ItemData(-1, DETAIL, diepte));
+    if (kleur.IsOk()) boom->SetItemTextColour(id, kleur);
+  };
   wxArrayString eerste = Afbreken(tekst, diepte);
   if (eerste.size() <= 1) {
-    boom->AppendItem(ouder, tekst, IC_LEEG, IC_LEEG, new ItemData(-1, DETAIL, diepte));
+    voeg(tekst);
     return;
   }
-  boom->AppendItem(ouder, eerste[0], IC_LEEG, IC_LEEG, new ItemData(-1, DETAIL, diepte));
+  voeg(eerste[0]);
   wxString rest = tekst.Mid(eerste[0].length()).Trim(false);
-  for (const auto& r : Afbreken(rest, diepte + 1))
-    boom->AppendItem(ouder, "      " + r, IC_LEEG, IC_LEEG, new ItemData(-1, DETAIL, diepte));
+  for (const auto& r : Afbreken(rest, diepte + 1)) voeg("      " + r);
 }
 
 // ---------------------------------------------------------------------------
@@ -335,7 +364,7 @@ void RoutePaneel::ToonReis(const Reis* reis) {
         if (o.soort == "sluis") sluizen++;
       }
       m_keuze->Append(wxString::Format("Route %c", char('A' + i)) + U(" · ") +
-                      Getal(r.km / 1.852, 1) + U(" NM · ") + Vaartijd(r.km, open, sluizen) +
+                      Afstand(r.km) + U(" · ") + Vaartijd(r.km, open, sluizen) +
                       U(" · ") + r.status);
     }
     if (!m_reis->routes.empty()) m_keuze->SetSelection(0);
@@ -387,7 +416,7 @@ void RoutePaneel::ZetOpen(wxTreeCtrl* boom, wxTreeItemId item, bool open) {
 wxTreeItemId RoutePaneel::VoegObjectToe(wxTreeCtrl* boom, wxTreeItemId ouder, int i, Soort soort,
                                         int diepte) {
   const Object& o = m_reis->routes[m_route].objecten[i];
-  int ic = o.laag == 1 ? IC_ROOD : o.laag == 2 ? IC_ORANJE
+  int ic = o.status == "kruip" ? IC_ORANJE : o.laag == 1 ? IC_ROOD : o.laag == 2 ? IC_TEAL
            : (o.status != "vrij" || o.soort == "sluis") ? IC_PAARS : IC_GRIJS;
   bool vet = soort == KOP_EERST;
   auto id = boom->AppendItem(ouder, Inkorten(KopTekst(i, soort), diepte, vet), ic, ic,
@@ -402,8 +431,10 @@ wxTreeItemId RoutePaneel::VoegObjectToe(wxTreeCtrl* boom, wxTreeItemId ouder, in
   else if (o.laag == 1)
     boom->SetItemTextColour(id, ROOD);
   // eerste regel: wat er aan de hand is; daarna de objectkaart
-  wxString eerste = o.melding.IsEmpty() ? o.Samenvatting() : o.melding + U(" · ") + o.Samenvatting();
-  VoegRegelsToe(boom, id, eerste, diepte + 1);
+  if (!o.melding.IsEmpty())
+    VoegRegelsToe(boom, id, o.melding, diepte + 1, o.laag == 1 ? ROOD : wxNullColour);
+  wxString samen = o.Samenvatting();
+  if (!samen.IsEmpty()) VoegRegelsToe(boom, id, samen, diepte + 1);
   for (const auto& w : o.wanneer) VoegRegelsToe(boom, id, w, diepte + 1);
   for (const auto& kv : o.kaart) {
     // bedieningstijden staan al per dag hierboven
@@ -555,7 +586,7 @@ void RoutePaneel::WerkRestBij() {
       if (o.soort == "sluis") sluizen++;
     }
     double rest = std::max(0.0, r.km - m_km);
-    m_rest->SetLabel(U("Nog ") + Getal(rest / 1.852, 1) + U(" NM · ") + Vaartijd(rest, open, sluizen) +
+    m_rest->SetLabel(U("Nog ") + Afstand(rest) + U(" · ") + Vaartijd(rest, open, sluizen) +
                      wxString::Format(U(" · %d bruggen open, %d sluizen"), open, sluizen));
   } else {
     m_rest->SetLabel("");
@@ -767,7 +798,8 @@ void RoutePaneel::BouwPlanblok(wxSizer* hoofd) {
 wxString RoutePaneel::PuntTekst(const PlanPunt& p) const {
   if (!p.gezet) return U("rechts klikken op de kaart");
   if (p.gps) return U("mijn positie (GPS)");
-  return wxString::Format(U("%.4f° N  %.4f° O"), p.p.lat, p.p.lon);
+  wxString t = wxString::Format(U("%.4f° N  %.4f° O"), p.p.lat, p.p.lon);
+  return p.eigen ? U("mijn positie · ") + t : t;
 }
 
 void RoutePaneel::VulPlanblok() {
@@ -786,9 +818,11 @@ void RoutePaneel::ToonSchip() {
   if (!m_schip_label) return;
   const Schip& s = m_plugin->HuidigSchip();
   const wxString maal = U(" × ");
+  wxString h = Getal(s.hoogte, 2);
+  if (s.KanStrijken()) h += " / " + Getal(s.Laagst(), 2);
   m_schip_label->SetLabel(s.naam + U(" · ") + Getal(s.lengte, 2) + maal + Getal(s.breedte, 2) +
-                          maal + Getal(s.hoogte, 2) + U(" m · ") + Getal(s.kruissnelheid, 1) +
-                          " kn");
+                          maal + h + U(" m · ") + Snelheid(s.kruissnelheid));
+  m_schip_label->SetToolTip(s.KanStrijken() ? U("Hoogte / kruiphoogte") : wxString());
 }
 
 void RoutePaneel::ZetPlanPunt(int soort, double lat, double lon) {

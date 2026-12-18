@@ -71,6 +71,8 @@ wxString Object::Samenvatting() const {
     s = "Sluis";
   else if (status == "open")
     s = "Moet open" + (hoogte >= 0 ? wxString::FromUTF8(" · dicht ") + Getal(hoogte, 2) + " m" : "");
+  else if (status == "kruip")
+    s = "";  // staat al in de melding
   else if (status == "krap")
     s = "Krap" + (hoogte >= 0 ? wxString::FromUTF8(" · ") + Getal(hoogte, 2) + " m" : "");
   else if (status == "onbekend")
@@ -79,7 +81,8 @@ wxString Object::Samenvatting() const {
     s = "Te laag of te smal";
   else
     s = "Vrij" + (hoogte >= 0 ? wxString::FromUTF8(" · ") + Getal(hoogte, 2) + " m" : "");
-  if (!vhf.IsEmpty()) s += wxString::FromUTF8(" · marifoon ") + wxJoin(vhf, '/');
+  if (!vhf.IsEmpty())
+    s += (s.IsEmpty() ? wxString("Marifoon ") : wxString::FromUTF8(" · marifoon ")) + wxJoin(vhf, '/');
   return s;
 }
 

@@ -19,6 +19,8 @@ namespace {
 
 const char* BASIS = "https://geo.rijkswaterstaat.nl/arcgis/rest/services/GDR/fis_vnds/MapServer";
 const int PAGINA = 2000;
+const char* DIENST = "https://www.vaarweginformatie.nl/wfswms/dataservice/1.4";
+const int DIENST_PAGINA = 250;
 
 /// Percent-codering voor een URL-parameter.
 wxString Codeer(const wxString& s) {
@@ -35,13 +37,17 @@ wxString Codeer(const wxString& s) {
 }
 
 wxString VersieUrl(const Laag& l) {
+  if (l.dataservice) return wxString(DIENST) + "/geogeneration";
   return wxString::Format("%s/%d/query?where=%s&outStatistics=%s&f=json", BASIS, l.id,
                           Codeer("1=1"),
                           Codeer("[{\"statisticType\":\"max\",\"onStatisticField\":"
                                  "\"geogeneration\",\"outStatisticFieldName\":\"g\"}]"));
 }
 
-wxString PaginaUrl(const Laag& l, int pagina) {
+wxString PaginaUrl(const Laag& l, int pagina, long versie) {
+  if (l.dataservice)
+    return wxString::Format("%s/%ld/%s?offset=%d&count=%d", DIENST, versie, l.velden,
+                            pagina * DIENST_PAGINA, DIENST_PAGINA);
   wxString u = wxString::Format(
       "%s/%d/query?where=%s&outFields=%s&returnGeometry=%s&outSR=4326&f=%s"
       "&resultOffset=%d&resultRecordCount=%d&orderByFields=objectid",
@@ -171,6 +177,8 @@ const std::vector<Laag> LAGEN = {
     {"vts_sector", 67, "id,name,vhfchannel,headofficeid", true, 0.0005},
     {"vts_centrale", 28, "id,name,telephonenumber", false, 0},
     {"isrs", 9, "id,code", false, 0},
+    // bedieningstijden komen uit de FIS-dataservice; velden = soort gegevens
+    {"bediening", 0, "operatingtimes", false, 0, true},
 };
 
 Gegevens::Gegevens(const wxString& map) : m_map(map) {
@@ -213,6 +221,12 @@ wxArrayString Gegevens::Bestanden(const wxString& laag) const {
 
 bool Gegevens::Compleet() const {
   for (const auto& l : LAGEN)
+    if (!l.dataservice && Bestanden(l.naam).IsEmpty()) return false;
+  return true;
+}
+
+bool Gegevens::AllesAanwezig() const {
+  for (const auto& l : LAGEN)
     if (Bestanden(l.naam).IsEmpty()) return false;
   return true;
 }
@@ -239,7 +253,7 @@ void Gegevens::BewaarVersies() {
 void Gegevens::Controleer(bool nu) {
   if (Bezig()) return;
   wxDateTime laatst = LaatsteControle();
-  if (!nu && laatst.IsValid() && Compleet() &&
+  if (!nu && laatst.IsValid() && AllesAanwezig() &&
       wxDateTime::Now() - laatst < wxTimeSpan::Hours(24)) {
     if (melding) melding(U("Vaarweggegevens gecontroleerd ") + Datum(laatst), true, false);
     return;
@@ -255,6 +269,7 @@ void Gegevens::Controleer(bool nu) {
   m_index = 0;
   m_nieuw.clear();
   m_vernieuwd = false;
+  m_geforceerd = nu;
   if (melding) melding(U("Controleren op nieuwe vaarweggegevens…"), false, false);
   VolgendeVersie();
 }
@@ -278,8 +293,14 @@ void Gegevens::VolgendeVersie() {
     for (size_t i = 0; i < LAGEN.size(); i++) {
       wxString n = LAGEN[i].naam;
       auto oud = m_versies.find(n);
-      if (oud == m_versies.end() || oud->second != m_nieuw[n] || Bestanden(n).IsEmpty())
-        m_teladen.push_back(i);
+      bool anders = oud == m_versies.end() || oud->second != m_nieuw[n];
+      if (LAGEN[i].dataservice && anders && !Bestanden(n).IsEmpty() && !m_geforceerd) {
+        // het versienummer van de dataservice verandert bijna dagelijks (ook door
+        // stremmingen); de bedieningstijden zelf zelden: hooguit 1x per week ophalen
+        wxDateTime t = wxFileName(Bestanden(n)[0]).GetModificationTime();
+        if (t.IsValid() && wxDateTime::Now() - t < wxTimeSpan::Days(7)) anders = false;
+      }
+      if (anders || Bestanden(n).IsEmpty()) m_teladen.push_back(i);
     }
     if (m_teladen.empty()) {
       Afronden(true, "");
@@ -301,7 +322,7 @@ void Gegevens::VolgendePagina() {
     melding(U("Vaarweggegevens ophalen: ") + l.naam +
                 wxString::Format(" (%d van %d)", (int)m_teladen_i + 1, (int)m_teladen.size()) + U("…"),
             false, false);
-  Download(PaginaUrl(l, m_pagina), Tijdelijk() + wxFileName::GetPathSeparator() +
+  Download(PaginaUrl(l, m_pagina, m_nieuw[l.naam]), Tijdelijk() + wxFileName::GetPathSeparator() +
                                         wxString::Format("%s.%d.json", l.naam, m_pagina));
 }
 
@@ -322,7 +343,7 @@ void Gegevens::OnDownload(wxEvent& e) {
 
   if (m_stap == VERSIES) {
     const Laag& l = LAGEN[m_index];
-    wxJSONValue a = j["features"][0]["attributes"]["g"];
+    wxJSONValue a = l.dataservice ? j["GeoGeneration"] : j["features"][0]["attributes"]["g"];
     m_nieuw[l.naam] = a.IsInt() ? a.AsInt() : a.IsLong() ? (long)a.AsLong() : -1;
     wxRemoveFile(m_huidig_bestand);
     m_index++;
@@ -332,7 +353,11 @@ void Gegevens::OnDownload(wxEvent& e) {
 
   // LADEN: volle pagina → er komt nog meer
   const Laag& l = LAGEN[m_teladen[m_teladen_i]];
-  if (j["features"].Size() >= PAGINA) {
+  bool meer = l.dataservice
+                  ? j["Result"].Size() >= DIENST_PAGINA &&
+                        (m_pagina + 1) * DIENST_PAGINA < (int)j["TotalCount"].AsInt()
+                  : j["features"].Size() >= PAGINA;
+  if (meer) {
     m_pagina++;
     VolgendePagina();
     return;
