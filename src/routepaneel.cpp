@@ -3,6 +3,7 @@
 #include "routepaneel.h"
 
 #include <algorithm>
+#include <functional>
 #include <cmath>
 
 #include <wx/filedlg.h>
@@ -66,6 +67,7 @@ wxString Periode(const wxString& a, const wxString& b) {
 const wxColour ROOD(163, 45, 45);
 const wxColour ACTUEEL_ACHTERGROND(240, 246, 252);
 const wxColour EERST_ACHTERGROND(214, 232, 250);
+const wxColour GEKOZEN_ACHTERGROND(228, 222, 255);
 
 }  // namespace
 
@@ -124,7 +126,7 @@ RoutePaneel::RoutePaneel(wxWindow* ouder, VaarroutePi* plugin)
 
   auto* knoppen = new wxBoxSizer(wxHORIZONTAL);
   knoppen->Add(new wxButton(this, ID_LAAD, U("Laad reis…")), 1, wxRIGHT, 4);
-  knoppen->Add(new wxButton(this, ID_NAAR_ROUTE, "Naar OpenCPN-route"), 1, wxLEFT, 4);
+  knoppen->Add(new wxButton(this, ID_NAAR_ROUTE, "Exporteer als GPX"), 1, wxLEFT, 4);
   hoofd->Add(knoppen, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 8);
 
   auto* bron = new wxStaticText(
@@ -336,6 +338,7 @@ wxTreeItemId RoutePaneel::VoegObjectToe(wxTreeCtrl* boom, wxTreeItemId ouder, in
     boom->SetItemBold(id, true);
     boom->SetItemBackgroundColour(id, EERST_ACHTERGROND);
   }
+  if (i == m_gekozen) boom->SetItemBackgroundColour(id, GEKOZEN_ACHTERGROND);
   if (soort == KOP_GEPASSEERD)
     boom->SetItemTextColour(id, wxSystemSettings::GetColour(wxSYS_COLOUR_GRAYTEXT));
   else if (o.laag == 1)
@@ -588,6 +591,7 @@ void RoutePaneel::OnRoute(wxCommandEvent&) {
   m_open_objecten.clear();
   m_open_act.clear();
   m_open_sector.clear();
+  m_gekozen = -1;
   VulKop();
   Bouw();
   m_plugin->Herteken();
@@ -604,7 +608,66 @@ void RoutePaneel::OnLaad(wxCommandEvent&) {
   if (dlg.ShowModal() == wxID_OK) m_plugin->LaadReis(dlg.GetPath(), true);
 }
 
-void RoutePaneel::OnNaarRoute(wxCommandEvent&) { m_plugin->MaakOpenCPNRoute(m_route); }
+void RoutePaneel::OnNaarRoute(wxCommandEvent&) { m_plugin->ExporteerGPX(m_route); }
+
+// Gekozen object een eigen achtergrond geven (ook zichtbaar zonder focus).
+void RoutePaneel::Markeer(wxTreeCtrl* boom, wxTreeItemId item) {
+  wxTreeItemIdValue c;
+  for (auto k = boom->GetFirstChild(item, c); k.IsOk(); k = boom->GetNextChild(item, c)) {
+    ItemData* d = Data(boom, k);
+    if (!d) continue;
+    if (d->soort == DEEL) {
+      Markeer(boom, k);
+    } else if (d->soort == KOP_AFSTAND || d->soort == KOP_EERST || d->soort == KOP_GEPASSEERD) {
+      wxColour kleur = d->index == m_gekozen ? GEKOZEN_ACHTERGROND
+                       : d->soort == KOP_EERST ? EERST_ACHTERGROND
+                                               : wxNullColour;
+      boom->SetItemBackgroundColour(k, kleur.IsOk() ? kleur : boom->GetBackgroundColour());
+    }
+  }
+}
+
+void RoutePaneel::SelecteerObject(int index) {
+  m_gekozen = index;
+  for (auto* b : {m_gep, m_act, m_boom}) Markeer(b, b->GetRootItem());
+  // zoek de kopregel van het object: eerst in Actueel, dan de rest, dan gepasseerd
+  std::function<wxTreeItemId(wxTreeCtrl*, wxTreeItemId)> zoek =
+      [&](wxTreeCtrl* boom, wxTreeItemId item) -> wxTreeItemId {
+    wxTreeItemIdValue c;
+    for (auto k = boom->GetFirstChild(item, c); k.IsOk(); k = boom->GetNextChild(item, c)) {
+      ItemData* d = Data(boom, k);
+      if (!d) continue;
+      if (d->soort == DEEL) {
+        auto r = zoek(boom, k);
+        if (r.IsOk()) return r;
+      } else if (d->index == index &&
+                 (d->soort == KOP_AFSTAND || d->soort == KOP_EERST || d->soort == KOP_GEPASSEERD)) {
+        return k;
+      }
+    }
+    return wxTreeItemId();
+  };
+  for (auto* boom : {m_act, m_boom, m_gep}) {
+    auto item = zoek(boom, boom->GetRootItem());
+    if (!item.IsOk()) continue;
+    m_bezig = true;  // niet opnieuw naar het object springen
+    // het deel waarin het staat openklappen, het object zelf niet
+    auto ouder = boom->GetItemParent(item);
+    ItemData* d = Data(boom, ouder);
+    if (d && d->soort == DEEL && !boom->IsExpanded(ouder)) {
+      boom->Expand(ouder);
+      if (boom == m_gep) m_gep_open = true;
+      else if (d->index >= 1 && d->index <= 3) m_deel_open[d->index - 1] = true;
+    }
+    for (auto* ander : {m_act, m_boom, m_gep})
+      if (ander != boom) ander->UnselectAll();
+    boom->SelectItem(item);
+    boom->EnsureVisible(item);
+    m_bezig = false;
+    PasHoogtesAan();
+    return;
+  }
+}
 
 void RoutePaneel::OnSelectie(wxTreeEvent& ev) {
   if (m_bezig || !m_reis) return;  // niet springen tijdens het opbouwen
@@ -613,6 +676,8 @@ void RoutePaneel::OnSelectie(wxTreeEvent& ev) {
   if (!d || d->index < 0) return;
   const Route& r = m_reis->routes[m_route];
   if (d->soort == KOP_AFSTAND || d->soort == KOP_EERST || d->soort == KOP_GEPASSEERD) {
+    m_gekozen = d->index;
+    for (auto* b : {m_gep, m_act, m_boom}) Markeer(b, b->GetRootItem());
     const Object& o = r.objecten[d->index];
     m_plugin->SpringNaar(o.lat, o.lon, d->index);
   }

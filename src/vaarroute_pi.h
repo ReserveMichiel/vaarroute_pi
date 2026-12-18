@@ -38,6 +38,7 @@ public:
   void OnToolbarToolCallback(int id) override;
   void UpdateAuiStatus() override;
   void SetPositionFixEx(PlugIn_Position_Fix_Ex& pfix) override;
+  bool MouseEventHook(wxMouseEvent& event) override;
 
   using opencpn_plugin_118::RenderGLOverlayMultiCanvas;
   using opencpn_plugin_118::RenderOverlayMultiCanvas;
@@ -50,10 +51,11 @@ public:
   bool LaadReis(const wxString& pad, bool melden);
   void Herteken();
   void SpringNaar(double lat, double lon, int object_index);
-  void MaakOpenCPNRoute(int route_index);
+  void ExporteerGPX(int route_index);
 
 private:
-  void Teken(piDC& dc, PlugIn_ViewPort* vp);
+  void Teken(piDC& dc, PlugIn_ViewPort* vp, int canvas_ix);
+  bool PaneelZichtbaar() const;
   void ToonPaneel(bool tonen);
 
   wxBitmap m_icoon;
@@ -63,4 +65,7 @@ private:
   bool m_reis_geladen = false;
   double m_schaal = 0;
   int m_geselecteerd = -1;
+  PlugIn_ViewPort m_vp[2];  // laatst getekende kaartbeeld per kaartvenster
+  bool m_vp_ok[2] = {false, false};
+  wxPoint m_muis_neer;
 };

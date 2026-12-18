@@ -7,6 +7,7 @@
 
 #include <wx/aui/aui.h>
 #include <wx/fileconf.h>
+#include <wx/ffile.h>
 #include <wx/filename.h>
 
 #include "icoon.h"
@@ -14,11 +15,6 @@
 #include "routepaneel.h"
 
 #define U(s) wxString::FromUTF8(s)
-
-// De waypointlijst is in ocpn_plugin.h alleen gedeclareerd; op Windows moet
-// de plugin de implementatie zelf meebrengen.
-#include <wx/listimpl.cpp>
-WX_DEFINE_LIST(Plugin_WaypointList);
 
 extern "C" DECL_EXP opencpn_plugin* create_pi(void* ppimgr) { return new VaarroutePi(ppimgr); }
 extern "C" DECL_EXP void destroy_pi(opencpn_plugin* p) { delete p; }
@@ -100,7 +96,7 @@ int VaarroutePi::Init() {
   LaadReis(pad, false);
 
   return WANTS_OVERLAY_CALLBACK | WANTS_OPENGL_OVERLAY_CALLBACK | INSTALLS_TOOLBAR_TOOL |
-         WANTS_NMEA_EVENTS | USES_AUI_MANAGER | WANTS_CONFIG;
+         WANTS_NMEA_EVENTS | USES_AUI_MANAGER | WANTS_CONFIG | WANTS_MOUSE_EVENTS;
 }
 
 bool VaarroutePi::DeInit() {
@@ -168,60 +164,105 @@ void VaarroutePi::Herteken() { RequestRefresh(GetOCPNCanvasWindow()); }
 
 void VaarroutePi::SpringNaar(double lat, double lon, int object_index) {
   m_geselecteerd = object_index;
-  // zoom in tot ongeveer 1:10.000 als er verder uitgezoomd is
-  double schaal = std::max(m_schaal, 0.6);
-  JumpToPosition(lat, lon, schaal);
+  // kaart verschuiven, zoomniveau houden zoals het is
+  if (m_schaal > 0)
+    JumpToPosition(lat, lon, m_schaal);
   Herteken();
 }
 
-void VaarroutePi::MaakOpenCPNRoute(int ri) {
-  if (!m_reis_geladen || ri < 0 || ri >= (int)m_reis.routes.size()) return;
-  const Route& r = m_reis.routes[ri];
-  auto* route = new PlugIn_Route;
-  route->m_NameString = m_reis.naam + wxString::Format(" (route %c)", char('A' + ri));
-  route->m_GUID = GetNewGUID();
-  route->pWaypointList = new Plugin_WaypointList;
-  // lijnpunten en objecten die aandacht vragen, gesorteerd op afstand langs de route
-  size_t oi = 0;
-  for (size_t i = 0; i < r.lijn.size(); i++) {
-    for (; oi < r.objecten.size() && r.objecten[oi].km <= r.lijn_km[i]; oi++) {
-      const Object& o = r.objecten[oi];
-      if (!o.VraagtAandacht()) continue;
-      auto* wp = new PlugIn_Waypoint(o.lat, o.lon, "circle", o.naam, GetNewGUID());
-      wxString beschrijving = o.Samenvatting();
-      if (!o.melding.IsEmpty()) beschrijving = o.melding + "\n" + beschrijving;
-      for (const auto& kv : o.kaart) beschrijving += "\n" + kv.first + ": " + kv.second;
-      wp->m_MarkDescription = beschrijving;
-      route->pWaypointList->Append(wp);
-    }
-    auto* wp = new PlugIn_Waypoint(r.lijn[i].first, r.lijn[i].second, "empty", "", GetNewGUID());
-    route->pWaypointList->Append(wp);
-  }
-  bool ok = AddPlugInRoute(route, true);
-  delete route;
-  wxMessageBox(ok ? U("De route staat nu in Routes en waypoints. Activeer hem als je gaat varen.")
-                  : U("De route kon niet worden toegevoegd."),
-               "Vaarroute", wxOK | (ok ? wxICON_INFORMATION : wxICON_WARNING));
+bool VaarroutePi::PaneelZichtbaar() const {
+  wxAuiManager* aui = GetFrameAuiManager();
+  return m_paneel && (!aui || aui->GetPane(m_paneel).IsShown());
 }
 
-bool VaarroutePi::RenderOverlayMultiCanvas(wxDC& dc, PlugIn_ViewPort* vp, int, int priority) {
+// Klik op een bolletje op de kaart: selecteer het object in de lijst.
+// De klik wordt niet opgeslokt, zodat OpenCPN hem ook gewoon verwerkt.
+bool VaarroutePi::MouseEventHook(wxMouseEvent& ev) {
+  if (ev.LeftDown()) {
+    m_muis_neer = ev.GetPosition();
+    return false;
+  }
+  if (!ev.LeftUp() || !m_reis_geladen || !PaneelZichtbaar()) return false;
+  wxPoint p = ev.GetPosition();
+  if (std::abs(p.x - m_muis_neer.x) > 4 || std::abs(p.y - m_muis_neer.y) > 4)
+    return false;  // dat was slepen
+  int ci = GetCanvasIndexUnderMouse();
+  if (ci < 0 || ci > 1 || !m_vp_ok[ci]) return false;
+  int ri = m_paneel->GekozenRoute();
+  if (ri < 0 || ri >= (int)m_reis.routes.size()) return false;
+  const Route& r = m_reis.routes[ri];
+  bool filter = m_paneel->FilterAan();
+  int beste = -1;
+  double beste_d = 12 * 12;  // binnen 12 beeldpunten
+  for (int i = 0; i < (int)r.objecten.size(); i++) {
+    const Object& o = r.objecten[i];
+    if (filter && !o.VraagtAandacht()) continue;
+    wxPoint q;
+    GetCanvasPixLL(&m_vp[ci], &q, o.lat, o.lon);
+    double d = (double)(q.x - p.x) * (q.x - p.x) + (double)(q.y - p.y) * (q.y - p.y);
+    if (d < beste_d) {
+      beste_d = d;
+      beste = i;
+    }
+  }
+  if (beste < 0) return false;
+  m_geselecteerd = beste;
+  m_paneel->SelecteerObject(beste);
+  Herteken();
+  return false;
+}
+
+// De vorm van de route als GPX-bestand, om te delen of elders te gebruiken.
+void VaarroutePi::ExporteerGPX(int ri) {
+  if (!m_reis_geladen || ri < 0 || ri >= (int)m_reis.routes.size()) return;
+  const Route& r = m_reis.routes[ri];
+  wxString naam = m_reis.naam + wxString::Format(" route %c", char('A' + ri));
+  wxString bestand = naam;
+  for (auto c : wxString(U("–/\\:*?\"<>|"))) bestand.Replace(wxString(c), "-");
+  wxFileDialog dlg(GetOCPNCanvasWindow(), "Route exporteren", "", bestand + ".gpx",
+                   "GPX-bestanden (*.gpx)|*.gpx", wxFD_SAVE | wxFD_OVERWRITE_PROMPT);
+  if (dlg.ShowModal() != wxID_OK) return;
+  auto xml = [](wxString t) {
+    t.Replace("&", "&amp;");
+    t.Replace("<", "&lt;");
+    t.Replace(">", "&gt;");
+    return t;
+  };
+  wxString g = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+               "<gpx version=\"1.1\" creator=\"Vaarroute plugin\" "
+               "xmlns=\"http://www.topografix.com/GPX/1/1\">\n<rte>\n<name>" + xml(naam) + "</name>\n";
+  for (const auto& ll : r.lijn)
+    g += "<rtept lat=\"" + wxString::FromCDouble(ll.first, 6) + "\" lon=\"" +
+         wxString::FromCDouble(ll.second, 6) + "\"/>\n";
+  g += "</rte>\n</gpx>\n";
+  wxFFile f(dlg.GetPath(), "wb");
+  if (!f.IsOpened() || !f.Write(g, wxConvUTF8))
+    wxMessageBox("Het bestand kon niet worden geschreven.", "Vaarroute", wxOK | wxICON_WARNING);
+}
+
+bool VaarroutePi::RenderOverlayMultiCanvas(wxDC& dc, PlugIn_ViewPort* vp, int canvas_ix,
+                                           int priority) {
   if (priority != OVERLAY_LEGACY) return false;
   piDC pdc(dc);
-  Teken(pdc, vp);
+  Teken(pdc, vp, canvas_ix);
   return true;
 }
 
-bool VaarroutePi::RenderGLOverlayMultiCanvas(wxGLContext* pcontext, PlugIn_ViewPort* vp, int,
-                                             int priority) {
+bool VaarroutePi::RenderGLOverlayMultiCanvas(wxGLContext* pcontext, PlugIn_ViewPort* vp,
+                                             int canvas_ix, int priority) {
   if (priority != OVERLAY_LEGACY) return false;
   piDC pdc(pcontext);
   pdc.SetVP(vp);
-  Teken(pdc, vp);
+  Teken(pdc, vp, canvas_ix);
   return true;
 }
 
-void VaarroutePi::Teken(piDC& dc, PlugIn_ViewPort* vp) {
-  m_schaal = vp->view_scale_ppm;
+void VaarroutePi::Teken(piDC& dc, PlugIn_ViewPort* vp, int canvas_ix) {
+  if (canvas_ix >= 0 && canvas_ix < 2) {
+    m_vp[canvas_ix] = *vp;
+    m_vp_ok[canvas_ix] = true;
+  }
+  if (canvas_ix <= 0) m_schaal = vp->view_scale_ppm;
   if (!m_reis_geladen || !m_paneel) return;
   wxAuiManager* aui = GetFrameAuiManager();
   if (aui && !aui->GetPane(m_paneel).IsShown()) return;  // alleen tekenen als paneel open is

@@ -34,6 +34,8 @@ public:
   /// Index van het eerstvolgende object (voor de kaart), of -1.
   int Eerstvolgend() const { return m_eerstvolgend; }
   double PositieKm() const { return m_km; }
+  /// Selecteer een object in de lijst (na een klik op de kaart), zonder openklappen.
+  void SelecteerObject(int index);
 
 private:
   enum Soort { KOP_AFSTAND, KOP_EERST, KOP_GEPASSEERD, DETAIL, SECTOR_NU, SECTOR_STRAKS,
@@ -56,6 +58,7 @@ private:
   wxString SectorTekst(int sector, Soort soort) const;
   wxString TijdTot(double km) const;
   void ZetOpen(wxTreeCtrl* boom, wxTreeItemId item, bool open);
+  void Markeer(wxTreeCtrl* boom, wxTreeItemId item);
 
   wxArrayString Afbreken(const wxString& tekst, int diepte, bool vet = false) const;
   wxString Inkorten(const wxString& tekst, int diepte, bool vet = false) const;
@@ -98,6 +101,7 @@ private:
   std::set<int> m_open_act;
   std::set<int> m_open_sector;
 
+  int m_gekozen = -1;  // object dat gemarkeerd is (klik in lijst of op kaart)
   wxTimer m_timer;
   int m_breedte = 0;
 };
