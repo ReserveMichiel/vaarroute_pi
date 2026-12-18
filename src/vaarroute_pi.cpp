@@ -15,6 +15,11 @@
 
 #define U(s) wxString::FromUTF8(s)
 
+// De waypointlijst is in ocpn_plugin.h alleen gedeclareerd; op Windows moet
+// de plugin de implementatie zelf meebrengen.
+#include <wx/listimpl.cpp>
+WX_DEFINE_LIST(Plugin_WaypointList);
+
 extern "C" DECL_EXP opencpn_plugin* create_pi(void* ppimgr) { return new VaarroutePi(ppimgr); }
 extern "C" DECL_EXP void destroy_pi(opencpn_plugin* p) { delete p; }
 
