@@ -8,7 +8,7 @@ set(OCPN_BETA_REPO "opencpn/vaarroute-beta" CACHE STRING "Default repository for
 set(OCPN_RELEASE_REPO "opencpn/vaarroute-prod" CACHE STRING "Default repository for tagged builds")
 
 set(PKG_NAME vaarroute_pi)
-set(PKG_VERSION 0.1.2) # Major.Minor.Patch
+set(PKG_VERSION 0.1.3) # Major.Minor.Patch
 set(PKG_PRERELEASE "")
 
 set(DISPLAY_NAME Vaarroute)     # Dialogs, installer artifacts, ...
