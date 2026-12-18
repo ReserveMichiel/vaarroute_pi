@@ -65,25 +65,23 @@ wxString Getal(double v, int decimalen) {
   return s;
 }
 
+// Korte beschrijving: "Beweegbare brug (draaibrug) · H = 1,00 m · B = 8,5 m".
+// Wat er moet gebeuren staat in de melding, niet hier.
 wxString Object::Samenvatting() const {
-  wxString s;
-  if (soort == "sluis")
-    s = "Sluis";
-  else if (status == "open")
-    s = "Moet open" + (hoogte >= 0 ? wxString::FromUTF8(" · dicht ") + Getal(hoogte, 2) + " m" : "");
-  else if (status == "kruip")
-    s = "";  // staat al in de melding
-  else if (status == "krap")
-    s = "Krap" + (hoogte >= 0 ? wxString::FromUTF8(" · ") + Getal(hoogte, 2) + " m" : "");
-  else if (status == "onbekend")
-    s = "Hoogte onbekend";
-  else if (status == "blokkeert")
-    s = "Te laag of te smal";
-  else
-    s = "Vrij" + (hoogte >= 0 ? wxString::FromUTF8(" · ") + Getal(hoogte, 2) + " m" : "");
-  if (!vhf.IsEmpty())
-    s += (s.IsEmpty() ? wxString("Marifoon ") : wxString::FromUTF8(" · marifoon ")) + wxJoin(vhf, '/');
-  return s;
+  const wxString st = wxString::FromUTF8(" · ");
+  auto maten = [&]() {
+    wxString m;
+    if (hoogte >= 0) m += st + "H = " + Getal(hoogte, 2) + " m";
+    else if (soort == "brug") m += st + "H onbekend";
+    if (breedte >= 0) m += st + "B = " + Getal(breedte, 1) + " m";
+    return m;
+  };
+  if (soort == "sluis") return "Sluis";
+  if (soort == "brug") {
+    if (type == "vast") return "Vaste brug" + maten();
+    return "Beweegbare brug" + (type.IsEmpty() ? wxString() : " (" + type + ")") + maten();
+  }
+  return "";
 }
 
 std::pair<double, double> Route::PuntOpKm(double km) const {

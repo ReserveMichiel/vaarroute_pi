@@ -510,6 +510,16 @@ void RoutePaneel::VoegRegelsToe(wxTreeCtrl* boom, wxTreeItemId ouder, const wxSt
     auto id = boom->AppendItem(ouder, t, IC_LEEG, IC_LEEG, new ItemData(-1, DETAIL, diepte));
     if (kleur.IsOk()) boom->SetItemTextColour(id, kleur);
   };
+  if (tekst.Contains("\t")) {  // "label\twaarde": waarde uitlijnen op een vaste kolom
+    wxString links = tekst.BeforeFirst('\t'), rechts = tekst.AfterFirst('\t');
+    int w = 0, h = 0, sp = 0;
+    boom->GetTextExtent(" ", &sp, &h);
+    boom->GetTextExtent(links, &w, &h);
+    int kolom = FromDIP(92);
+    int n = w + 2 * sp <= kolom ? (kolom - w + sp - 1) / std::max(1, sp) : 2;
+    voeg(links + wxString(' ', n) + rechts);
+    return;
+  }
   wxArrayString eerste = Afbreken(tekst, diepte);
   if (eerste.size() <= 1) {
     voeg(tekst);
@@ -609,9 +619,14 @@ wxTreeItemId RoutePaneel::VoegObjectToe(wxTreeCtrl* boom, wxTreeItemId ouder, in
     VoegRegelsToe(boom, id, o.melding, diepte + 1, o.laag == 1 ? ROOD : wxNullColour);
   wxString samen = o.Samenvatting();
   if (!samen.IsEmpty()) VoegRegelsToe(boom, id, samen, diepte + 1);
+  // eerst hoe het bediend wordt, dan de tijden per periode, dan de rest
+  for (const auto& kv : o.kaart)
+    if (kv.first == "Bediening" || kv.first == "Aanvragen")
+      VoegRegelsToe(boom, id, kv.first == "Bediening" ? kv.second : kv.first + ": " + kv.second,
+                    diepte + 1);
   for (const auto& w : o.wanneer) VoegRegelsToe(boom, id, w, diepte + 1);
   for (const auto& kv : o.kaart) {
-    // bedieningstijden staan al per dag hierboven
+    if (kv.first == "Bediening" || kv.first == "Aanvragen") continue;
     if (!o.wanneer.IsEmpty() && kv.first.StartsWith("Bedieningstijden")) continue;
     VoegRegelsToe(boom, id, kv.first + ": " + kv.second, diepte + 1);
   }

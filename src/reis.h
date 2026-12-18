@@ -11,6 +11,8 @@ struct Object {
   double km = 0;
   wxString naam, soort, status;  // soort: brug/sluis; status: open/vrij/krap/onbekend/blokkeert
   double hoogte = -1;            // < 0: onbekend
+  double breedte = -1;
+  wxString type;                 // brug: "vast" of soort beweegbare brug (bijv. "draaibrug")
   double lat = 0, lon = 0;
   wxArrayString vhf;
   int laag = 0;  // 0 geen melding, 1 actie nodig, 2 goed om te weten
