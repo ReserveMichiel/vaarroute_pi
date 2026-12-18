@@ -1,0 +1,79 @@
+# Bouwt de plugin voor Windows (OpenCPN 32- en 64-bits) bij elke wijziging.
+# Het resultaat staat onder Actions > laatste run > Artifacts.
+name: build
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  windows:
+    runs-on: windows-2022
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: Win32
+            arch: x86
+            wx: 3.2.6
+            wxarch: ""
+            wxlib: vc_dll
+            target: msvc-wx32;10;x86
+          - platform: x64
+            arch: x64
+            wx: 3.3.4
+            wxarch: _x64
+            wxlib: vc14x_x64_dll
+            target: msvc-64;10;x86_64
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: OpenCPN-bibliotheken ophalen
+        shell: bash
+        run: |
+          git clone --filter=blob:none https://github.com/opencpn/opencpn-libs.git opencpn-libs
+          git -C opencpn-libs checkout d48f9d265a2477b35e4077f371585c0b6a765be5
+
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: ${{ matrix.arch }}
+
+      - name: wxWidgets ophalen
+        shell: pwsh
+        run: |
+          $v = "${{ matrix.wx }}"; $a = "${{ matrix.wxarch }}"
+          $d = "$env:GITHUB_WORKSPACE\cache\wx"
+          $base = "https://github.com/wxWidgets/wxWidgets/releases/download/v$v"
+          Invoke-WebRequest "$base/wxWidgets-$v-headers.7z" -OutFile h.7z
+          Invoke-WebRequest "$base/wxMSW-${v}_vc14x${a}_ReleaseDLL.7z" -OutFile r.7z
+          Invoke-WebRequest "$base/wxMSW-${v}_vc14x${a}_Dev.7z" -OutFile d.7z
+          7z x -aoa h.7z "-o$d" | Out-Null
+          7z x -aoa r.7z "-o$d" | Out-Null
+          7z x -aoa d.7z "-o$d" | Out-Null
+          if ($a -eq "") { Rename-Item "$d\lib\vc14x_dll" vc_dll }
+          "WXDIR=$d" >> $env:GITHUB_ENV
+
+      - name: Bouwen
+        shell: cmd
+        run: |
+          set "OCPN_TARGET=${{ matrix.target }}"
+          mkdir build
+          cd build
+          cmake -A ${{ matrix.platform }} -G "Visual Studio 17 2022" ^
+            -DCMAKE_GENERATOR_PLATFORM=${{ matrix.platform }} ^
+            -DCMAKE_BUILD_TYPE=RelWithDebInfo ^
+            -DwxWidgets_ROOT_DIR=%WXDIR% ^
+            -DwxWidgets_LIB_DIR=%WXDIR%\lib\${{ matrix.wxlib }} ^
+            -DOCPN_TARGET_TUPLE=%OCPN_TARGET% ^
+            .. || exit /b 1
+          cmake --build . --target tarball --config RelWithDebInfo || exit /b 1
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vaarroute-windows-${{ matrix.platform }}
+          path: |
+            build/*.tar.gz
+            build/*.xml

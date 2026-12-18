@@ -1,0 +1,5 @@
+build/
+cache/
+opencpn-libs/
+*.user
+.vs/

@@ -1,0 +1,25 @@
+{
+ "naam": "Piushaven – Leiden",
+ "schip": {
+  "lengte": 23.0,
+  "breedte": 4.25,
+  "hoogte": 3.25,
+  "diepgang": 1.1,
+  "marge_hoogte": 0.1,
+  "marge_breedte": 0.2,
+  "vergunningen": [
+   "Tilburg"
+  ]
+ },
+ "start": "2027-04-03",
+ "eind": "2027-04-10",
+ "gemaakt": "2026-12-18T11:46",
+ "routes": [
+  {
+   "bestand": "voorbeeldreis_a.json"
+  },
+  {
+   "bestand": "voorbeeldreis_b.json"
+  }
+ ]
+}
