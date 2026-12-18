@@ -257,7 +257,19 @@ RoutePaneel::RoutePaneel(wxWindow* ouder, VaarroutePi* plugin)
   m_act->SetBackgroundColour(ACTUEEL_ACHTERGROND);
   hoofd->Add(m_act, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, 8);
 
-  // 3. De rest: scrolt; met de legenda erboven (klikken filtert)
+  // Gepasseerd en Actueel zitten nu in de ene lijst hieronder
+  m_gep->Hide();
+  m_actueel_kop->Hide();
+  m_act->Hide();
+
+  // marifoonsector waarin je nu vaart: één vaste regel
+  m_sector_regel = new wxStaticText(this, wxID_ANY, "");
+  m_sector_regel->SetFont(vet);
+  m_sector_regel->SetForegroundColour(SECTOR_BLAUW);
+  hoofd->Add(m_sector_regel, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, 8);
+  m_sector_regel->Hide();
+
+  // De lijst in vaarvolgorde; met de legenda erboven (klikken filtert)
   m_legenda = new Legenda(this, [this](int soort) {
     m_soort_filter = soort;
     Bouw();
@@ -616,61 +628,101 @@ void RoutePaneel::Bouw() {
     const Route& r = m_reis->routes[m_route];
     bool filter = m_filter->GetValue();
     for (int i = 0; i < (int)r.objecten.size(); i++) {
-      if (filter && !r.objecten[i].VraagtAandacht()) continue;
-      (r.objecten[i].km < m_km ? gep : voor).push_back(i);
+      const Object& o = r.objecten[i];
+      if (filter && !o.VraagtAandacht()) continue;
+      if (o.km >= m_km && m_eerstvolgend < 0) m_eerstvolgend = i;  // voor de kaart
+      if (m_soort_filter >= 0 && Categorie(o) != m_soort_filter) continue;
+      (o.km < m_km ? gep : voor).push_back(i);
     }
   }
   WerkRestBij();
-  for (auto* b : {m_gep, m_act, m_boom}) {
-    b->Freeze();
-    b->DeleteAllItems();
-    b->AddRoot("reis");
-  }
-  if (m_reis && m_route < (int)m_reis->routes.size()) {
-    BouwGepasseerd(gep);
-    BouwActueel(voor);
-    BouwRest(voor);
-  }
-  for (auto* b : {m_gep, m_act, m_boom}) b->Thaw();
+  WerkLegendaBij();
+  m_boom->Freeze();
+  m_boom->DeleteAllItems();
+  m_boom->AddRoot("reis");
+  m_actueel_item = wxTreeItemId();
+  if (m_reis && m_route < (int)m_reis->routes.size()) BouwLijst(gep, voor);
+  m_boom->Thaw();
   m_bezig = false;
   m_laatst_bijgewerkt = wxGetLocalTimeMillis();
-  PasHoogtesAan();
+  Layout();
+  ScrollNaarActueel();
 }
 
-void RoutePaneel::BouwGepasseerd(const std::vector<int>& gep) {
-  auto deel = m_gep->AppendItem(m_gep->GetRootItem(),
-                                wxString::Format("Gepasseerde objecten (%zu)", gep.size()), -1,
-                                -1, new ItemData(0, DEEL, 1));
-  m_gep->SetItemBold(deel, true);
-  for (auto it = gep.rbegin(); it != gep.rend(); ++it)  // laatst gepasseerd bovenaan
-    VoegObjectToe(m_gep, deel, *it, KOP_GEPASSEERD, 2);
-  ZetOpen(m_gep, deel, m_gep_open);
-}
-
-void RoutePaneel::BouwActueel(const std::vector<int>& voor) {
+// Eén lijst: gepasseerd (grijs), het eerstvolgende object vet, dan de rest;
+// marifoonsectoren op hun plek (niet als er op een soort gefilterd wordt).
+void RoutePaneel::BouwLijst(const std::vector<int>& gep, const std::vector<int>& voor) {
   const Route& r = m_reis->routes[m_route];
-  auto wortel = m_act->GetRootItem();
-  for (int s = 0; s < (int)r.marifoon.size(); s++) {
-    const Sector& sec = r.marifoon[s];
-    if (m_km >= sec.van_km && m_km < sec.tot_km) {
-      auto id = m_act->AppendItem(wortel, Inkorten(SectorTekst(s, SECTOR_NU), 1, true), IC_SECTOR,
-                                  IC_SECTOR, new ItemData(s, SECTOR_NU, 1));
-      m_act->SetItemBold(id, true);
-      VoegRegelsToe(m_act, id, sec.naam, 2);
-      VoegRegelsToe(m_act, id,
-                    sec.post + (sec.telefoon.IsEmpty() ? "" : U(" · tel. ") + sec.telefoon), 2);
-      if (m_open_sector.count(s)) m_act->Expand(id);
-    } else if (sec.van_km >= m_km && sec.van_km - m_km <= 15) {
-      m_act->AppendItem(wortel, Inkorten(SectorTekst(s, SECTOR_STRAKS), 1), IC_SECTOR, IC_SECTOR,
-                        new ItemData(s, SECTOR_STRAKS, 1));
-    }
+  auto wortel = m_boom->GetRootItem();
+  for (int i : gep) VoegObjectToe(m_boom, wortel, i, KOP_GEPASSEERD, 1);
+  bool sectoren = m_soort_filter < 0;
+  auto sector = [&](size_t si) {
+    m_boom->AppendItem(wortel, Inkorten(SectorTekst((int)si, SECTOR_LIJST), 1), IC_SECTOR,
+                       IC_SECTOR, new ItemData((int)si, SECTOR_LIJST, 1));
+  };
+  size_t si = 0;
+  for (size_t j = 0; j < voor.size(); j++) {
+    const Object& o = r.objecten[voor[j]];
+    for (; sectoren && si < r.marifoon.size() && r.marifoon[si].van_km <= o.km; si++)
+      if (r.marifoon[si].van_km > m_km) sector(si);
+    auto id = VoegObjectToe(m_boom, wortel, voor[j], j == 0 ? KOP_EERST : KOP_AFSTAND, 1);
+    if (j == 0) m_actueel_item = id;
   }
-  for (size_t j = 0; j < voor.size() && j < 3; j++) {
-    if (j == 0) m_eerstvolgend = voor[0];
-    VoegObjectToe(m_act, wortel, voor[j], j == 0 ? KOP_EERST : KOP_AFSTAND, 1);
+  for (; sectoren && si < r.marifoon.size(); si++)
+    if (r.marifoon[si].van_km > m_km) sector(si);
+  if (voor.empty() && !gep.empty()) {
+    double rest = r.km - m_km;
+    wxString t = rest > 0.5 ? U("Geen objecten meer · nog ") + Afstand(rest) + U(" tot de bestemming")
+                            : wxString("Aangekomen");
+    m_actueel_item = m_boom->AppendItem(wortel, t, IC_LEEG, IC_LEEG, new ItemData(-1, DETAIL, 1));
   }
-  if (voor.empty())
-    m_act->AppendItem(wortel, "Aangekomen", IC_LEEG, IC_LEEG, new ItemData(-1, DETAIL, 1));
+}
+
+// Het eerstvolgende object op de derde regel: twee gepasseerde erboven.
+void RoutePaneel::ScrollNaarActueel() {
+  if (m_dicht || !m_actueel_item.IsOk()) return;
+  wxTreeItemId boven = m_actueel_item;
+  for (int n = 0; n < 2; n++) {
+    wxTreeItemId vorige = m_boom->GetPrevSibling(boven);
+    if (!vorige.IsOk()) break;
+    boven = vorige;
+  }
+  // eerst naar het eind, zodat 'boven' daarna bovenaan komt te staan
+  wxTreeItemId laatste = m_boom->GetLastChild(m_boom->GetRootItem());
+  if (laatste.IsOk()) m_boom->ScrollTo(laatste);
+  m_boom->ScrollTo(boven);
+  m_eerste_zichtbaar = m_boom->GetFirstVisibleItem();
+  m_zelf_gescrold = 0;
+}
+
+// Zelf gescrold? Dan pas na een minuut terug naar het actuele object.
+void RoutePaneel::ControleerScroll() {
+  if (!m_actueel_item.IsOk()) return;
+  wxTreeItemId nu = m_boom->GetFirstVisibleItem();
+  if (nu == m_eerste_zichtbaar) {
+    m_zelf_gescrold = 0;
+    return;
+  }
+  wxLongLong t = wxGetLocalTimeMillis();
+  if (m_zelf_gescrold == 0)
+    m_zelf_gescrold = t;
+  else if (t - m_zelf_gescrold > 60000)
+    ScrollNaarActueel();
+}
+
+void RoutePaneel::ZetSectorRegel() {
+  wxString t;
+  if (m_reis && m_route < (int)m_reis->routes.size())
+    for (const auto& sec : m_reis->routes[m_route].marifoon)
+      if (m_km >= sec.van_km && m_km < sec.tot_km) {
+        if (!t.IsEmpty()) t += "  ";
+        t += sec.naam + U(" · VHF ") + sec.kanaal + U(" · nog ") +
+             Afstand(std::max(0.0, sec.tot_km - m_km));
+      }
+  if (t == m_sector_regel->GetLabel() && m_sector_regel->IsShown() == !t.IsEmpty()) return;
+  m_sector_regel->SetLabel(t);
+  m_sector_regel->Show(!t.IsEmpty());
+  Layout();
 }
 
 int RoutePaneel::Categorie(const Object& o) {
@@ -689,41 +741,6 @@ void RoutePaneel::WerkLegendaBij() {
       if (c >= 0 && o.km >= m_km) aantal[c]++;
     }
   if (m_legenda) m_legenda->Zet(aantal, m_soort_filter);
-}
-
-void RoutePaneel::BouwRest(const std::vector<int>& voor) {
-  const Route& r = m_reis->routes[m_route];
-  auto wortel = m_boom->GetRootItem();
-  WerkLegendaBij();
-
-  // Rest van de route, met marifoonsectoren op hun plek. Met een filter uit de
-  // legenda alleen die soort (dan ook over de eerste drie, en zonder sectoren).
-  std::vector<int> rij;
-  for (size_t j = m_soort_filter >= 0 ? 0 : 3; j < voor.size(); j++)
-    if (m_soort_filter < 0 || Categorie(r.objecten[voor[j]]) == m_soort_filter)
-      rij.push_back(voor[j]);
-  wxString kop = wxString::Format("Rest van de route (%zu)", rij.size());
-  if (m_soort_filter >= 0) {
-    static const char* N[4] = {"actie nodig", "kruiphoogte", "goed om te weten", "brug/sluis"};
-    kop = wxString::Format(U("Alleen %s (%zu)"), U(N[m_soort_filter]), rij.size());
-  }
-  auto rest = m_boom->AppendItem(wortel, kop, -1, -1, new ItemData(1, DEEL, 1));
-  m_boom->SetItemBold(rest, true);
-  auto sector = [&](size_t si) {
-    m_boom->AppendItem(rest, Inkorten(SectorTekst((int)si, SECTOR_LIJST), 2), IC_SECTOR,
-                       IC_SECTOR, new ItemData((int)si, SECTOR_LIJST, 2));
-  };
-  size_t si = 0;
-  for (int i : rij) {
-    const Object& o = r.objecten[i];
-    for (; m_soort_filter < 0 && si < r.marifoon.size() && r.marifoon[si].van_km <= o.km; si++)
-      if (r.marifoon[si].van_km >= m_km) sector(si);
-    VoegObjectToe(m_boom, rest, i, KOP_AFSTAND, 2);
-  }
-  // sectoren na het laatste object
-  for (; m_soort_filter < 0 && si < r.marifoon.size(); si++)
-    if (r.marifoon[si].van_km >= m_km) sector(si);
-  ZetOpen(m_boom, rest, m_deel_open[0] || m_soort_filter >= 0);
 }
 
 // Afstanden en tijden bijwerken zonder iets open of dicht te klappen.
@@ -762,6 +779,7 @@ void RoutePaneel::WerkRestBij() {
     double rest = std::max(0.0, r.km - m_km);
     m_rest->SetLabel(U("Nog ") + Afstand(rest) + U(" · ") + Vaartijd(rest, open, sluizen) +
                      wxString::Format(U(" · %d bruggen open, %d sluizen"), open, sluizen));
+    ZetSectorRegel();
   } else {
     m_rest->SetLabel("");
   }
@@ -770,7 +788,8 @@ void RoutePaneel::WerkRestBij() {
 void RoutePaneel::WerkAfstandenBij() {
   WerkRestBij();
   if (!m_reis) return;
-  for (auto* b : {m_act, m_boom}) WerkBoomBij(b, b->GetRootItem());
+  WerkBoomBij(m_boom, m_boom->GetRootItem());
+  ControleerScroll();
   m_laatst_bijgewerkt = wxGetLocalTimeMillis();
 }
 
@@ -802,8 +821,8 @@ void RoutePaneel::PasHoogtesAan() {
     boom->SetMinSize(wxSize(-1, h));
     boom->SetMaxSize(wxSize(-1, h));
   };
-  pas(m_gep, 0.30);
-  pas(m_act, 0.45);
+  if (m_gep->IsShown()) pas(m_gep, 0.30);
+  if (m_act->IsShown()) pas(m_act, 0.45);
   Layout();
 }
 
@@ -818,7 +837,6 @@ void RoutePaneel::ZetPositie(double km, double sog_kn, bool op_route) {
     for (size_t i = 0; i < r.marifoon.size(); i++) {
       const Sector& sec = r.marifoon[i];
       if (k >= sec.van_km && k < sec.tot_km) s = s * 31 + (int)i + 1;
-      else if (sec.van_km >= k && sec.van_km - k <= 15) s = s * 31 + 100 + (int)i;
     }
     return s;
   };

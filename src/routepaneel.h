@@ -79,9 +79,10 @@ private:
 
   wxTreeCtrl* MaakBoom(int id);
   void Bouw();
-  void BouwGepasseerd(const std::vector<int>& gep);
-  void BouwActueel(const std::vector<int>& voor);
-  void BouwRest(const std::vector<int>& voor);
+  void BouwLijst(const std::vector<int>& gep, const std::vector<int>& voor);
+  void ScrollNaarActueel();
+  void ControleerScroll();
+  void ZetSectorRegel();
   void WerkAfstandenBij();
   void WerkRestBij();
   void WerkBoomBij(wxTreeCtrl* boom, wxTreeItemId item);
@@ -142,6 +143,9 @@ private:
   wxStaticText* m_redenen;
   wxCheckBox* m_filter;
   Legenda* m_legenda = nullptr;
+  wxStaticText* m_sector_regel = nullptr;
+  wxTreeItemId m_actueel_item, m_eerste_zichtbaar;
+  wxLongLong m_zelf_gescrold = 0;
   int m_soort_filter = -1;  // legenda: alleen deze categorie tonen
   int m_gekozen_sector = -1;
   wxStaticText* m_actueel_kop;
