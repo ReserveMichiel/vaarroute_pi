@@ -11,7 +11,7 @@
 # the Free Software Foundation; either version 3 of the License, or
 # (at your option) any later version.
 
-find_package(Gettext REQUIRED)
+find_package(Gettext)  # optioneel: nog geen vertalingen
 
 #
 # Windows environment check

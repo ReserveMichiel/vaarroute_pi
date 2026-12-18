@@ -55,6 +55,7 @@ jobs:
           7z x -aoa d.7z "-o$d" | Out-Null
           if ($a -eq "") { Rename-Item "$d\lib\vc14x_dll" vc_dll }
           "WXDIR=$d" >> $env:GITHUB_ENV
+          "WXWIN=$d" >> $env:GITHUB_ENV
 
       - name: Bouwen
         shell: cmd
