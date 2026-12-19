@@ -13,6 +13,7 @@
 #include "netwerk.h"
 #include "reis.h"
 #include "plekken.h"
+#include "reizen.h"
 
 class RoutePaneel;
 class Gegevens;
@@ -74,6 +75,11 @@ public:
   /// Nieuwe plek op deze positie; naam krijgt de gekozen naam.
   bool BewaarPlek(double lat, double lon, wxString* naam);
   void BeheerPlekken();
+  Reizen* MijnReizen() { return m_reizen.get(); }
+  /// Kiezen op de kaart: de volgende klik op de kaart wordt start (0), via (1) of eind (2).
+  void KiesOpKaart(int soort);
+  void StopKiezen();
+  bool KeyboardEventHook(wxKeyEvent& event) override;
   wxArrayString Vaarwegnamen() const;
   /// Plan een reis en toon hem. Geeft een foutmelding terug, of leeg.
   wxString Plan(const LL& van, const LL& naar, const std::vector<LL>& via,
@@ -85,6 +91,7 @@ private:
   bool PaneelZichtbaar() const;
   void TekenPlanpunten(piDC& dc, PlugIn_ViewPort* vp);
   void TekenPlekken(piDC& dc, PlugIn_ViewPort* vp);
+  void TekenKiesHint(piDC& dc, PlugIn_ViewPort* vp);
   void TekenSectoren(piDC& dc, PlugIn_ViewPort* vp, const Route& r, bool labels);
   /// Sector waarvan de band op de kaart binnen een paar beeldpunten van p ligt, of -1.
   int SectorBij(const wxPoint& p, int canvas) const;
@@ -114,5 +121,7 @@ private:
   wxLongLong m_pos_tijd = 0;  // ms; een positie ouder dan een minuut telt niet
   int m_menu_start = -1, m_menu_via = -1, m_menu_eind = -1, m_menu_plek = -1;
   std::unique_ptr<Plekken> m_plekken;
+  std::unique_ptr<Reizen> m_reizen;
+  int m_kiezen = -1;  // kiezen op de kaart: 0 start, 1 via, 2 eind
   wxTimer m_start_timer;
 };

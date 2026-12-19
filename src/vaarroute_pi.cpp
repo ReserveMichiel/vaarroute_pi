@@ -119,6 +119,11 @@ int VaarroutePi::Init() {
   pf.AppendDir("vaarroute_pi");
   m_plekken.reset(new Plekken(pf.GetFullPath()));
   m_plekken->Laad();
+  wxFileName rf(prive, "reizen.json");
+  rf.AppendDir("plugins");
+  rf.AppendDir("vaarroute_pi");
+  m_reizen.reset(new Reizen(rf.GetFullPath()));
+  m_reizen->Laad();
   m_gegevens->melding = [this](const wxString& tekst, bool klaar, bool vernieuwd) {
     if (m_paneel) m_paneel->ZetGegevensStatus(tekst, !klaar);
     if (klaar && (vernieuwd || !NetwerkKlaar()) && m_gegevens->Compleet()) LaadNetwerk();
@@ -138,7 +143,7 @@ int VaarroutePi::Init() {
 
   return WANTS_OVERLAY_CALLBACK | WANTS_OPENGL_OVERLAY_CALLBACK | INSTALLS_TOOLBAR_TOOL |
          WANTS_NMEA_EVENTS | USES_AUI_MANAGER | WANTS_CONFIG | WANTS_MOUSE_EVENTS |
-         WANTS_CURSOR_LATLON;
+         WANTS_CURSOR_LATLON | WANTS_KEYBOARD_EVENTS;
 }
 
 bool VaarroutePi::DeInit() {
@@ -408,9 +413,17 @@ wxString VaarroutePi::Plan(const LL& van, const LL& naar, const std::vector<LL>&
   if (dv > 1.0 || dn > 1.0)
     waarschuwing = wxString::Format(U("Let op: %s ligt %.1f km van het vaarwegennet; de dichtstbijzijnde vaarweg is gebruikt."),
                                     dv > dn ? U("het startpunt") : U("het eindpunt"), std::max(dv, dn));
-  r.naam = r.routes[0].vaarwegen.IsEmpty()
-               ? wxString("Nieuwe reis")
-               : r.routes[0].vaarwegen[0] + U(" → ") + r.routes[0].vaarwegen.Last();
+  // naam: de plek, anders de vaarweg (deel na de komma: "…, Neder-Rijn" -> "Neder-Rijn")
+  auto vaarweg = [](wxString v) {
+    if (v.Contains(",")) v = v.AfterLast(',').Strip(wxString::both);
+    return v;
+  };
+  const wxArrayString& vw = r.routes[0].vaarwegen;
+  wxString a = m_paneel ? m_paneel->VanNaam() : wxString();
+  wxString b = m_paneel ? m_paneel->NaarNaam() : wxString();
+  if (a.IsEmpty()) a = vw.IsEmpty() ? wxString("Start") : vaarweg(vw[0]);
+  if (b.IsEmpty()) b = vw.IsEmpty() ? wxString("Eind") : vaarweg(vw.Last());
+  r.naam = a + U(" → ") + b;
   m_reis = r;
   m_reis_geladen = true;
   m_geselecteerd = -1;
@@ -445,7 +458,54 @@ bool VaarroutePi::PaneelZichtbaar() const {
 
 // Klik op een bolletje op de kaart: selecteer het object in de lijst.
 // De klik wordt niet opgeslokt, zodat OpenCPN hem ook gewoon verwerkt.
+void VaarroutePi::KiesOpKaart(int soort) {
+  m_kiezen = soort;
+  if (wxWindow* c = GetOCPNCanvasWindow()) c->SetCursor(wxCursor(wxCURSOR_CROSS));
+  Herteken();
+}
+
+void VaarroutePi::StopKiezen() {
+  if (m_kiezen < 0) return;
+  m_kiezen = -1;
+  if (wxWindow* c = GetOCPNCanvasWindow()) c->SetCursor(wxCursor(wxCURSOR_ARROW));
+  Herteken();
+}
+
+bool VaarroutePi::KeyboardEventHook(wxKeyEvent& ev) {
+  if (m_kiezen < 0 || ev.GetKeyCode() != WXK_ESCAPE) return false;
+  StopKiezen();
+  if (m_paneel) m_paneel->EindeKiezen();
+  return true;
+}
+
 bool VaarroutePi::MouseEventHook(wxMouseEvent& ev) {
+  if (m_kiezen >= 0) {
+    // Kiezen op de kaart: richtkruis houden, de klik zelf afhandelen.
+    // Scrollen (zoomen) laten we aan OpenCPN.
+    if (ev.GetEventType() == wxEVT_MOUSEWHEEL) return false;
+    wxWindow* c = dynamic_cast<wxWindow*>(ev.GetEventObject());
+    if (!c) c = GetOCPNCanvasWindow();
+    if (c) c->SetCursor(wxCursor(wxCURSOR_CROSS));
+    if (ev.RightDown()) {
+      StopKiezen();
+      if (m_paneel) m_paneel->EindeKiezen();
+      return true;
+    }
+    if (ev.LeftUp()) {
+      int ci = GetCanvasIndexUnderMouse();
+      if (ci < 0 || ci > 1 || !m_vp_ok[ci]) return true;
+      double lat, lon;
+      GetCanvasLLPix(&m_vp[ci], ev.GetPosition(), &lat, &lon);
+      int soort = m_kiezen;
+      StopKiezen();
+      if (m_paneel) {
+        m_paneel->EindeKiezen();
+        m_paneel->ZetPlanPunt(soort, lat, lon);
+      }
+      Herteken();
+    }
+    return true;
+  }
   if (ev.LeftDown()) {
     m_muis_neer = ev.GetPosition();
     return false;
@@ -554,6 +614,7 @@ void VaarroutePi::Teken(piDC& dc, PlugIn_ViewPort* vp, int canvas_ix) {
   if (canvas_ix <= 0) m_schaal = vp->view_scale_ppm;
   if (!m_paneel) return;
   TekenPlekken(dc, vp);
+  TekenKiesHint(dc, vp);
   wxAuiManager* aui = GetFrameAuiManager();
   if (aui && !aui->GetPane(m_paneel).IsShown()) return;  // alleen tekenen als paneel open is
   int ri = m_paneel->GekozenRoute();
@@ -609,6 +670,23 @@ void VaarroutePi::Teken(piDC& dc, PlugIn_ViewPort* vp, int canvas_ix) {
   }
   TekenSectoren(dc, vp, r, true);  // labels "VHF 4" bovenop
   TekenPlanpunten(dc, vp);
+}
+
+// Hulptekst bovenaan de kaart zolang er op de kaart gekozen wordt.
+void VaarroutePi::TekenKiesHint(piDC& dc, PlugIn_ViewPort* vp) {
+  if (m_kiezen < 0) return;
+  static const char* T[3] = {"startpunt", "via-punt", "eindpunt"};
+  wxString t = U("Klik op de kaart voor het ") + U(T[m_kiezen]) + U(" · Esc om te stoppen");
+  wxFont f(wxFontInfo(10).Family(wxFONTFAMILY_SWISS));
+  dc.SetFont(f);
+  wxCoord w, h;
+  dc.GetTextExtent(t, &w, &h);
+  int x = (vp->pix_width - w) / 2 - 12, y = 12;
+  dc.SetPen(wxPen(wxColour(200, 170, 80), 1));
+  dc.SetBrush(wxBrush(wxColour(255, 244, 214)));
+  dc.DrawRoundedRectangle(x, y, w + 24, h + 14, 6);
+  dc.SetTextForeground(wxColour(90, 66, 0));
+  dc.DrawText(t, x + 12, y + 7);
 }
 
 // Marifoonsectoren: een blauwe band langs de route, afwisselend donker en licht
