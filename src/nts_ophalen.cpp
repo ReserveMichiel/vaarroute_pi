@@ -12,6 +12,9 @@
 #include <regex>
 
 #ifdef __WXMSW__
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
 #include <windows.h>
 #include <winhttp.h>
 #endif
@@ -209,7 +212,7 @@ void NtsOphalen::Werk(wxDateTime van, wxDateTime tot) {
     if (pagina > 50) break;  // veiligheidsgrens
     if (totaal > PER_PAGINA)
       Meld(wxString::Format(U8("Scheepvaartberichten ophalen… %d%%"),
-                            std::min(100, (offset + PER_PAGINA) * 100 / std::max(1, totaal))),
+                            (std::min)(100, (offset + PER_PAGINA) * 100 / (std::max)(1, totaal))),
            false, false);
     wxMilliSleep(300);  // de dienst niet belasten
   }
