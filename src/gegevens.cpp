@@ -61,6 +61,8 @@ wxString PaginaUrl(const Laag& l, int pagina, long versie) {
   return u;
 }
 
+}  // namespace
+
 /// Zet \uXXXX-codes in JSON om in gewone UTF-8-tekens (de JSON-lezer van
 /// OpenCPN struikelt bijvoorbeeld over \u20AC, het euroteken). Aanhalingstekens,
 /// backslashes en stuurtekens blijven als code staan.
@@ -147,8 +149,6 @@ wxString Datum(const wxDateTime& t) {
   return wxString::Format("%d %s %02d:%02d", t.GetDay(), M[t.GetMonth()], t.GetHour(),
                           t.GetMinute());
 }
-
-}  // namespace
 
 const std::vector<Laag> LAGEN = {
     {"vaarwegvak", 58,

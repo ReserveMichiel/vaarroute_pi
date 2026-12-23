@@ -54,7 +54,7 @@ public:
 
   // plannen
   /// soort 0 = start, 1 = via, 2 = eind (rechts klikken of kiezen op de kaart).
-  void ZetPlanPunt(int soort, double lat, double lon);
+  void ZetPlanPunt(int soort, double lat, double lon, const wxString& naam = wxString());
   /// Kiezen op de kaart is klaar of afgebroken.
   void EindeKiezen();
   void ZetNetwerkStatus(const wxString& tekst);

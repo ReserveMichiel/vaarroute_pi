@@ -56,5 +56,10 @@ bool BewerkPlek(wxWindow* ouder, Plek* p, bool nieuw);
 /// Venster met alle plekken: zoeken, kiezen, wijzigen, verwijderen.
 /// kiezen=true: met knop "Kies"; geeft de gekozen index terug (of -1).
 /// Na wijzigingen wordt het bestand bewaard en 'gewijzigd' aangeroepen.
+/// Met lvbhb: ook de LVBHB-ligplekken (alleen tonen en kiezen); een gekozen
+/// ligplek komt in lvbhb_keuze en de functie geeft dan -2. diepgang: van het
+/// eigen schip (m), om te laten zien of een ligplek diep genoeg is.
+class Lvbhb;
 int PlekkenVenster(wxWindow* ouder, Plekken* plekken, bool kiezen, const wxString& titel,
-                   std::function<void()> gewijzigd, std::function<void(const Plek&)> toon);
+                   std::function<void()> gewijzigd, std::function<void(const Plek&)> toon,
+                   Lvbhb* lvbhb = nullptr, double diepgang = 0, Plek* lvbhb_keuze = nullptr);

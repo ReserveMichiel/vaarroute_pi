@@ -24,7 +24,8 @@ enum {
   ID_NAAR_BEWAAR, ID_VIA_PLUS, ID_KIES_STOP, ID_WIS, ID_START,
   // menu's
   ID_M_FILTER, ID_M_LAAD, ID_M_GPX, ID_M_BIJWERKEN, ID_M_PLEKKEN, ID_M_REIZEN, ID_M_VIA_PLEK,
-  ID_M_VIA_KAART, ID_M_VIA_VAARWEG, ID_M_REIS_BEHEER, ID_M_REIS0  // ID_M_REIS0 + i: reis i
+  ID_M_VIA_KAART, ID_M_VIA_VAARWEG, ID_M_REIS_BEHEER, ID_M_LVBHB, ID_M_LVBHB_BIJWERKEN,
+  ID_M_REIS0  // ID_M_REIS0 + i: reis i
 };
 
 const char* MAANDEN[12] = {"januari", "februari", "maart",     "april",   "mei",      "juni",
@@ -626,10 +627,12 @@ void RoutePaneel::OnMeer(wxCommandEvent& e) {
   m.AppendSeparator();
   m.Append(ID_M_REIZEN, U("Opgeslagen reizen beheren…"));
   m.Append(ID_M_PLEKKEN, U("Plaatsen beheren…"));
+  m.AppendCheckItem(ID_M_LVBHB, U("LVBHB-ligplekken op de kaart"))->Check(m_plugin->LvbhbOpKaart());
   m.AppendSeparator();
   m.Append(ID_M_LAAD, U("Reis laden uit bestand…"));
   m.Append(ID_M_GPX, U("Route exporteren als GPX…"))->Enable(m_reis != nullptr);
   m.Append(ID_M_BIJWERKEN, "Vaarweggegevens bijwerken")->Enable(!m_gegevens_bezig);
+  m.Append(ID_M_LVBHB_BIJWERKEN, U("LVBHB-ligplekken bijwerken"));
   wxWindow* knop = dynamic_cast<wxWindow*>(e.GetEventObject());
   int keuze = GetPopupMenuSelectionFromUser(
       m, knop ? ScreenToClient(knop->ClientToScreen(wxPoint(0, knop->GetSize().y)))
@@ -642,6 +645,8 @@ void RoutePaneel::OnMeer(wxCommandEvent& e) {
       break;
     case ID_M_REIZEN: BeheerReizen(this, m_plugin->MijnReizen()); break;
     case ID_M_PLEKKEN: m_plugin->BeheerPlekken(); break;
+    case ID_M_LVBHB: m_plugin->ZetLvbhbOpKaart(!m_plugin->LvbhbOpKaart()); break;
+    case ID_M_LVBHB_BIJWERKEN: m_plugin->LvbhbBijwerken(); break;
     case ID_M_LAAD: {
       wxFileDialog dlg(this, "Reis laden", "", "", "Reisbestanden (*.json)|*.json",
                        wxFD_OPEN | wxFD_FILE_MUST_EXIST);
@@ -741,10 +746,11 @@ void RoutePaneel::ZetPunt(int soort, const PlanPunt& p) {
   m_plugin->Herteken();
 }
 
-void RoutePaneel::ZetPlanPunt(int soort, double lat, double lon) {
+void RoutePaneel::ZetPlanPunt(int soort, double lat, double lon, const wxString& naam) {
   PlanPunt p;
   p.gezet = true;
   p.p = LL{lon, lat};
+  p.naam = naam;
   if (!PlanblokOpen()) ToonPlannen(true);
   ZetPunt(soort, p);
 }

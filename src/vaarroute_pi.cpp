@@ -15,6 +15,7 @@
 #include "icoon.h"
 #include "pidc.h"
 #include "routepaneel.h"
+#include "ligplekvenster.h"
 
 #define U(s) wxString::FromUTF8(s)
 
@@ -124,6 +125,17 @@ int VaarroutePi::Init() {
   rf.AppendDir("vaarroute_pi");
   m_reizen.reset(new Reizen(rf.GetFullPath()));
   m_reizen->Laad();
+  wxFileName lf(prive, "");
+  lf.AppendDir("plugins");
+  lf.AppendDir("vaarroute_pi");
+  lf.AppendDir("lvbhb");
+  m_lvbhb.reset(new Lvbhb(lf.GetPath()));
+  m_lvbhb->Laad();
+  m_lvbhb->wacht = [this] { return m_gegevens && m_gegevens->Bezig(); };
+  m_lvbhb->gewijzigd = [this] {
+    Herteken();
+    LigplekVenster::WerkBij();
+  };
   m_gegevens->melding = [this](const wxString& tekst, bool klaar, bool vernieuwd) {
     if (m_paneel) m_paneel->ZetGegevensStatus(tekst, !klaar);
     if (klaar && (vernieuwd || !NetwerkKlaar()) && m_gegevens->Compleet()) LaadNetwerk();
@@ -138,6 +150,7 @@ int VaarroutePi::Init() {
   m_start_timer.SetOwner(this);
   Bind(wxEVT_TIMER, [this](wxTimerEvent&) {
     if (m_gegevens) m_gegevens->Controleer(false);
+    if (m_lvbhb) m_lvbhb->Controleer(false);
   }, m_start_timer.GetId());
   m_start_timer.StartOnce(15000);
 
@@ -148,6 +161,12 @@ int VaarroutePi::Init() {
 
 bool VaarroutePi::DeInit() {
   m_start_timer.Stop();
+  LigplekVenster::Sluit();
+  if (m_lvbhb) {
+    m_lvbhb->gewijzigd = nullptr;
+    m_lvbhb->Stop();
+    m_lvbhb.reset();
+  }
   if (m_laad.joinable()) m_laad.join();
   DeletePendingEvents();
   for (int id : {m_menu_start, m_menu_via, m_menu_eind, m_menu_plek})
@@ -361,9 +380,15 @@ bool VaarroutePi::MijnPositie(double* lat, double* lon) const {
 
 bool VaarroutePi::KiesPlek(const wxString& titel, Plek* uit) {
   if (!m_plekken) return false;
+  Plek lv;
   int i = PlekkenVenster(
       m_paneel, m_plekken.get(), true, titel, [this] { Herteken(); },
-      [this](const Plek& p) { SpringNaar(p.lat, p.lon, m_geselecteerd); });
+      [this](const Plek& p) { SpringNaar(p.lat, p.lon, m_geselecteerd); }, m_lvbhb.get(),
+      m_schip.diepgang, &lv);
+  if (i == -2) {  // een LVBHB-ligplek
+    *uit = lv;
+    return true;
+  }
   if (i < 0) return false;
   m_plekken->Gebruikt(i);
   m_plekken->Bewaar();
@@ -391,7 +416,8 @@ void VaarroutePi::BeheerPlekken() {
   if (!m_plekken) return;
   PlekkenVenster(
       m_paneel, m_plekken.get(), false, "Plaatsen", [this] { Herteken(); },
-      [this](const Plek& p) { SpringNaar(p.lat, p.lon, m_geselecteerd); });
+      [this](const Plek& p) { SpringNaar(p.lat, p.lon, m_geselecteerd); }, m_lvbhb.get(),
+      m_schip.diepgang);
 }
 
 wxArrayString VaarroutePi::Vaarwegnamen() const {
@@ -428,6 +454,7 @@ wxString VaarroutePi::Plan(const LL& van, const LL& naar, const std::vector<LL>&
   m_reis_geladen = true;
   m_geselecteerd = -1;
   if (m_paneel) m_paneel->ToonReis(&m_reis);
+  LigplekkenLangsRoute();
   Herteken();
   return waarschuwing;
 }
@@ -532,14 +559,28 @@ bool VaarroutePi::MouseEventHook(wxMouseEvent& ev) {
     m_muis_neer = ev.GetPosition();
     return false;
   }
-  if (!ev.LeftUp() || !m_reis_geladen || !PaneelZichtbaar()) return false;
+  if (!ev.LeftUp()) return false;
   wxPoint p = ev.GetPosition();
   if (std::abs(p.x - m_muis_neer.x) > 4 || std::abs(p.y - m_muis_neer.y) > 4)
     return false;  // dat was slepen
   int ci = GetCanvasIndexUnderMouse();
   if (ci < 0 || ci > 1 || !m_vp_ok[ci]) return false;
+  // een LVBHB-ligplek aangeklikt: het venster met de plek
+  auto ligplek = [&]() {
+    long id = LigplekBij(p, ci);
+    if (id <= 0) return false;
+    ToonLigplek(id);
+    return true;
+  };
+  if (!m_reis_geladen || !PaneelZichtbaar()) {
+    ligplek();
+    return false;
+  }
   int ri = m_paneel->GekozenRoute();
-  if (ri < 0 || ri >= (int)m_reis.routes.size()) return false;
+  if (ri < 0 || ri >= (int)m_reis.routes.size()) {
+    ligplek();
+    return false;
+  }
   const Route& r = m_reis.routes[ri];
   bool filter = m_paneel->FilterAan();
   int beste = -1;
@@ -556,6 +597,7 @@ bool VaarroutePi::MouseEventHook(wxMouseEvent& ev) {
     }
   }
   if (beste < 0) {
+    if (ligplek()) return false;
     int s = SectorBij(p, ci);
     if (s < 0) return false;
     m_geselecteerd = -1;
@@ -635,6 +677,7 @@ void VaarroutePi::Teken(piDC& dc, PlugIn_ViewPort* vp, int canvas_ix) {
   }
   if (canvas_ix <= 0) m_schaal = vp->view_scale_ppm;
   if (!m_paneel) return;
+  TekenLvbhb(dc, vp);
   TekenPlekken(dc, vp);
   TekenKiesHint(dc, vp);
   wxAuiManager* aui = GetFrameAuiManager();
@@ -817,5 +860,120 @@ void VaarroutePi::TekenPlekken(piDC& dc, PlugIn_ViewPort* vp) {
       dc.SetTextForeground(wxColour(40, 40, 40));
       dc.DrawText(pl.naam, p.x + 13, p.y - h / 2);
     }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// LVBHB-ligplekken
+
+void VaarroutePi::ZetLvbhbOpKaart(bool aan) {
+  if (!m_lvbhb) return;
+  m_lvbhb->ZetOpKaart(aan);
+  if (aan) m_lvbhb->Controleer(false);
+  Herteken();
+}
+
+void VaarroutePi::LvbhbBijwerken() {
+  if (m_lvbhb) m_lvbhb->Controleer(true);
+}
+
+void VaarroutePi::ToonLigplek(long id) {
+  if (!m_lvbhb) return;
+  wxWindow* ouder = m_paneel && PaneelZichtbaar() ? (wxWindow*)m_paneel : GetOCPNCanvasWindow();
+  LigplekVenster::Toon(
+      ouder, m_lvbhb.get(), id, m_schip.diepgang, m_schip.naam,
+      [this](int soort, const Ligplek& l) {
+        if (!m_paneel) return;
+        if (!PaneelZichtbaar()) ToonPaneel(true);
+        m_paneel->ZetPlanPunt(soort, l.lat, l.lon, l.naam);
+      },
+      [this](const Ligplek& l) {
+        if (!m_plekken) return;
+        Plek p;
+        p.naam = l.naam;
+        p.lat = l.lat;
+        p.lon = l.lon;
+        p.soort = "ligplaats";
+        p.notitie = l.beschrijving.Left(400);
+        if (!BewerkPlek(m_paneel ? (wxWindow*)m_paneel : GetOCPNCanvasWindow(), &p, true)) return;
+        int i = m_plekken->Voeg(p);
+        m_plekken->Gebruikt(i);
+        if (!m_plekken->Bewaar())
+          wxMessageBox("De plaats kon niet worden bewaard.", "Vaarroute", wxOK | wxICON_WARNING);
+        Herteken();
+      });
+}
+
+long VaarroutePi::LigplekBij(const wxPoint& p, int ci) const {
+  if (!m_lvbhb || !m_lvbhb->OpKaart() || ci < 0 || ci > 1 || !m_vp_ok[ci]) return 0;
+  PlugIn_ViewPort vp = m_vp[ci];
+  if (vp.view_scale_ppm < 0.003) return 0;  // zo ver uitgezoomd worden ze niet getekend
+  long beste = 0;
+  double beste_d = 11 * 11;
+  for (const auto& l : m_lvbhb->Alle()) {
+    wxPoint q;
+    GetCanvasPixLL(&vp, &q, l.lat, l.lon);
+    double d = (double)(q.x - p.x) * (q.x - p.x) + (double)(q.y - p.y) * (q.y - p.y);
+    if (d < beste_d) {
+      beste_d = d;
+      beste = l.id;
+    }
+  }
+  return beste;
+}
+
+void VaarroutePi::TekenLvbhb(piDC& dc, PlugIn_ViewPort* vp) {
+  if (!m_lvbhb || !m_lvbhb->OpKaart() || m_lvbhb->Alle().empty()) return;
+  if (vp->view_scale_ppm < 0.003) return;  // heel Nederland in beeld: te druk
+  bool iconen = vp->view_scale_ppm > 0.008;
+  bool namen = vp->view_scale_ppm > 0.05;
+  int maat = m_paneel ? m_paneel->FromDIP(20) : 20;
+  wxFont naam(wxFontInfo(8).Family(wxFONTFAMILY_SWISS));
+  for (const auto& l : m_lvbhb->Alle()) {
+    wxPoint p;
+    GetCanvasPixLL(vp, &p, l.lat, l.lon);
+    if (p.x < -100 || p.y < -20 || p.x > vp->pix_width + 20 || p.y > vp->pix_height + 20)
+      continue;
+    wxBitmap bm = iconen ? m_lvbhb->Icoon(l.cat, maat) : wxBitmap();
+    if (bm.IsOk()) {
+      dc.DrawBitmap(bm, p.x - bm.GetWidth() / 2, p.y - bm.GetHeight() / 2, true);
+    } else {
+      dc.SetPen(wxPen(*wxWHITE, 1));
+      dc.SetBrush(wxBrush(wxColour(30, 70, 120)));
+      dc.DrawCircle(p.x, p.y, iconen ? 6 : 4);
+    }
+    if (namen) {
+      dc.SetFont(naam);
+      wxCoord w, h;
+      dc.GetTextExtent(l.naam, &w, &h);
+      int x = p.x + maat / 2 + 3, y = p.y - h / 2;
+      dc.SetPen(*wxTRANSPARENT_PEN);
+      dc.SetBrush(wxBrush(wxColour(255, 255, 255, 200)));
+      dc.DrawRectangle(x - 2, y - 1, w + 4, h + 2);
+      dc.SetTextForeground(wxColour(30, 50, 80));
+      dc.DrawText(l.naam, x, y);
+    }
+  }
+}
+
+void VaarroutePi::LigplekkenLangsRoute() {
+  if (!m_lvbhb || !m_reis_geladen || m_reis.routes.empty()) return;
+  int ri = m_paneel ? m_paneel->GekozenRoute() : 0;
+  if (ri < 0 || ri >= (int)m_reis.routes.size()) ri = 0;
+  const Route& r = m_reis.routes[ri];
+  if (r.lijn.size() < 2) return;
+  double la0 = 90, la1 = -90, lo0 = 180, lo1 = -180;
+  for (const auto& ll : r.lijn) {
+    la0 = std::min(la0, ll.first);
+    la1 = std::max(la1, ll.first);
+    lo0 = std::min(lo0, ll.second);
+    lo1 = std::max(lo1, ll.second);
+  }
+  for (const auto& l : m_lvbhb->Alle()) {
+    if (l.lat < la0 - 0.01 || l.lat > la1 + 0.01 || l.lon < lo0 - 0.015 || l.lon > lo1 + 0.015)
+      continue;
+    double d = 99;
+    r.KmLangsRoute(l.lat, l.lon, &d);
+    if (d < 0.5) m_lvbhb->VraagDetails(l.id, false);
   }
 }

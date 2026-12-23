@@ -14,6 +14,7 @@
 #include "reis.h"
 #include "plekken.h"
 #include "reizen.h"
+#include "lvbhb.h"
 
 class RoutePaneel;
 class Gegevens;
@@ -75,6 +76,12 @@ public:
   /// Nieuwe plek op deze positie; naam krijgt de gekozen naam.
   bool BewaarPlek(double lat, double lon, wxString* naam);
   void BeheerPlekken();
+  // LVBHB-ligplekken
+  Lvbhb* LvbhbLigplekken() { return m_lvbhb.get(); }
+  bool LvbhbOpKaart() const { return m_lvbhb && m_lvbhb->OpKaart(); }
+  void ZetLvbhbOpKaart(bool aan);
+  void LvbhbBijwerken();
+  void ToonLigplek(long id);
   Reizen* MijnReizen() { return m_reizen.get(); }
   /// Kiezen op de kaart: de volgende klik op de kaart wordt start (0), via (1) of eind (2).
   void KiesOpKaart(int soort);
@@ -93,6 +100,11 @@ private:
   bool PaneelZichtbaar() const;
   void TekenPlanpunten(piDC& dc, PlugIn_ViewPort* vp);
   void TekenPlekken(piDC& dc, PlugIn_ViewPort* vp);
+  void TekenLvbhb(piDC& dc, PlugIn_ViewPort* vp);
+  /// LVBHB-ligplek binnen een paar beeldpunten van p, of 0.
+  long LigplekBij(const wxPoint& p, int canvas) const;
+  /// Details van de ligplekken langs de gekozen route alvast ophalen.
+  void LigplekkenLangsRoute();
   void TekenKiesHint(piDC& dc, PlugIn_ViewPort* vp);
   void TekenSectoren(piDC& dc, PlugIn_ViewPort* vp, const Route& r, bool labels);
   /// Sector waarvan de band op de kaart binnen een paar beeldpunten van p ligt, of -1.
@@ -126,6 +138,7 @@ private:
   int m_menu_start = -1, m_menu_via = -1, m_menu_eind = -1, m_menu_plek = -1;
   std::unique_ptr<Plekken> m_plekken;
   std::unique_ptr<Reizen> m_reizen;
+  std::unique_ptr<Lvbhb> m_lvbhb;
   int m_kiezen = -1;  // kiezen op de kaart: 0 start, 1 via, 2 eind
   wxTimer m_start_timer;
 };

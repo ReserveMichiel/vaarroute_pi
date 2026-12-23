@@ -7,6 +7,7 @@
 #include <wx/display.h>
 #include <wx/fileconf.h>
 
+#include "lvbhb.h"
 #include "ocpn_plugin.h"
 
 #include <algorithm>
@@ -201,7 +202,8 @@ bool BewerkPlek(wxWindow* ouder, Plek* p, bool nieuw) {
 }
 
 int PlekkenVenster(wxWindow* ouder, Plekken* plekken, bool kiezen, const wxString& titel,
-                   std::function<void()> gewijzigd, std::function<void(const Plek&)> toon) {
+                   std::function<void()> gewijzigd, std::function<void(const Plek&)> toon,
+                   Lvbhb* lvbhb, double diepgang, Plek* lvbhb_keuze) {
   wxDialog dlg(ouder, wxID_ANY, titel, wxDefaultPosition, wxDefaultSize,
                wxDEFAULT_DIALOG_STYLE | wxRESIZE_BORDER);
   // plaats: links naast het paneel, bovenkant gelijk; daarna zoals de schipper het liet
@@ -213,13 +215,16 @@ int PlekkenVenster(wxWindow* ouder, Plekken* plekken, bool kiezen, const wxStrin
     vak.x = p.x - vak.width - dlg.FromDIP(8);
     vak.y = p.y + dlg.FromDIP(8);
   }
+  bool lv_bron = false;
   if (conf) {
     conf->SetPath("/PlugIns/Vaarroute/PlaatsenVenster");
     conf->Read("X", &vak.x, vak.x);
     conf->Read("Y", &vak.y, vak.y);
     conf->Read("B", &vak.width, vak.width);
     conf->Read("H", &vak.height, vak.height);
+    conf->Read("Lvbhb", &lv_bron, false);
   }
+  if (!lvbhb || lvbhb->Alle().empty()) lv_bron = false;
   // nooit buiten beeld
   int scherm = wxDisplay::GetFromPoint(wxPoint(vak.x + vak.width / 2, vak.y + 10));
   wxRect s = wxDisplay(scherm == wxNOT_FOUND ? 0 : scherm).GetClientArea();
@@ -228,7 +233,7 @@ int PlekkenVenster(wxWindow* ouder, Plekken* plekken, bool kiezen, const wxStrin
   vak.x = std::max(s.x, std::min(vak.x, s.GetRight() - vak.width));
   vak.y = std::max(s.y, std::min(vak.y, s.GetBottom() - vak.height));
   dlg.SetSize(vak);
-  auto onthoud = [&dlg, conf] {
+  auto onthoud = [&dlg, conf, &lv_bron] {
     if (!conf) return;
     wxRect r = dlg.GetScreenRect();
     conf->SetPath("/PlugIns/Vaarroute/PlaatsenVenster");
@@ -236,25 +241,44 @@ int PlekkenVenster(wxWindow* ouder, Plekken* plekken, bool kiezen, const wxStrin
     conf->Write("Y", r.y);
     conf->Write("B", r.width);
     conf->Write("H", r.height);
+    conf->Write("Lvbhb", lv_bron);
   };
+
   auto* hoofd = new wxBoxSizer(wxVERTICAL);
+  // bron: eigen plaatsen of de LVBHB-ligplekken
+  wxRadioButton *eigen_r = nullptr, *lv_r = nullptr;
+  if (lvbhb && !lvbhb->Alle().empty()) {
+    auto* bron = new wxBoxSizer(wxHORIZONTAL);
+    eigen_r = new wxRadioButton(&dlg, wxID_ANY, wxString::Format("Mijn plaatsen (%zu)", plekken->size()),
+                                wxDefaultPosition, wxDefaultSize, wxRB_GROUP);
+    lv_r = new wxRadioButton(&dlg, wxID_ANY,
+                             wxString::Format("LVBHB-ligplekken (%zu)", lvbhb->Alle().size()));
+    eigen_r->SetValue(!lv_bron);
+    lv_r->SetValue(lv_bron);
+    bron->Add(eigen_r, 0, wxRIGHT, 16);
+    bron->Add(lv_r, 0);
+    hoofd->Add(bron, 0, wxLEFT | wxRIGHT | wxTOP, 10);
+  }
   auto* zoek = new wxTextCtrl(&dlg, wxID_ANY, "", wxDefaultPosition, wxDefaultSize,
                               wxTE_PROCESS_ENTER);
-  zoek->SetHint("zoek op naam, soort of notitie, bijv. leiden of droog");
+  zoek->SetHint("zoek op naam, soort of notitie, bijv. leiden of anker");
   hoofd->Add(zoek, 0, wxEXPAND | wxALL, 10);
   auto* lijst = new wxListCtrl(&dlg, wxID_ANY, wxDefaultPosition, wxDefaultSize,
                                wxLC_REPORT | wxLC_SINGLE_SEL);
-  lijst->AppendColumn("Naam", wxLIST_FORMAT_LEFT, 260);
-  lijst->AppendColumn("Soort", wxLIST_FORMAT_LEFT, 110);
-  lijst->AppendColumn("Notitie", wxLIST_FORMAT_LEFT, 200);
-  hoofd->Add(lijst, 1, wxEXPAND | wxLEFT | wxRIGHT, 10);
+  lijst->AppendColumn("Naam", wxLIST_FORMAT_LEFT, dlg.FromDIP(220));
+  lijst->AppendColumn("Soort", wxLIST_FORMAT_LEFT, dlg.FromDIP(120));
+  lijst->AppendColumn("Notitie", wxLIST_FORMAT_LEFT, dlg.FromDIP(240));
+  hoofd->Add(lijst, 3, wxEXPAND | wxLEFT | wxRIGHT, 10);
+  // wat er van de gekozen plek bekend is
+  auto* info = new wxTextCtrl(&dlg, wxID_ANY, "", wxDefaultPosition, wxDefaultSize,
+                              wxTE_MULTILINE | wxTE_READONLY | wxTE_RICH2 | wxBORDER_THEME);
+  hoofd->Add(info, 2, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, 10);
   auto* leeg = new wxStaticText(&dlg, wxID_ANY,
                                 U("Nog geen plaatsen. Bewaar een plaats met rechts klikken op de "
                                   "kaart → ‘Vaarroute: bewaar als plaats…’."));
   leeg->SetForegroundColour(wxSystemSettings::GetColour(wxSYS_COLOUR_GRAYTEXT));
   hoofd->Add(leeg, 0, wxEXPAND | wxALL, 10);
-  auto* opkaart = new wxCheckBox(&dlg, wxID_ANY, "Plaatsen op de kaart tonen");
-  opkaart->SetValue(plekken->OpKaart());
+  auto* opkaart = new wxCheckBox(&dlg, wxID_ANY, "Op de kaart tonen");
   hoofd->Add(opkaart, 0, wxLEFT | wxRIGHT | wxTOP, 10);
 
   auto* knoppen = new wxBoxSizer(wxHORIZONTAL);
@@ -265,21 +289,50 @@ int PlekkenVenster(wxWindow* ouder, Plekken* plekken, bool kiezen, const wxStrin
   knoppen->Add(weg, 0, wxRIGHT, 6);
   knoppen->Add(kaart, 0, wxRIGHT, 6);
   knoppen->AddStretchSpacer();
-  wxButton* kies = nullptr;
-  if (kiezen) {
-    kies = new wxButton(&dlg, wxID_OK, "Kies");
-    knoppen->Add(kies, 0, wxRIGHT, 6);
-  }
+  if (kiezen) knoppen->Add(new wxButton(&dlg, wxID_OK, "Kies"), 0, wxRIGHT, 6);
   knoppen->Add(new wxButton(&dlg, wxID_CANCEL, kiezen ? "Annuleer" : "Sluit"), 0);
   hoofd->Add(knoppen, 0, wxEXPAND | wxALL, 10);
   dlg.SetSizer(hoofd);
 
+  // de LVBHB-ligplekken als plekken (alleen om te tonen en te kiezen)
+  std::vector<Plek> lv;
+  std::vector<long> lv_id;
+  if (lvbhb)
+    for (const auto& l : lvbhb->Alle()) {
+      Plek p;
+      p.naam = l.naam;
+      p.soort = lvbhb->CategorieNaam(l.cat);
+      p.notitie = l.beschrijving;
+      p.lat = l.lat;
+      p.lon = l.lon;
+      wxString waar = l.plaats.IsEmpty() ? l.vaarwater : l.plaats;
+      if (!waar.IsEmpty() && !p.naam.Lower().Contains(waar.Lower())) p.telefoon = waar;  // alleen voor zoeken
+      lv.push_back(p);
+      lv_id.push_back(l.id);
+    }
+
   std::vector<int> getoond;
   auto vul = [&]() {
     lijst->DeleteAllItems();
-    getoond = plekken->Zoek(zoek->GetValue());
+    getoond.clear();
+    if (lv_bron) {
+      wxString z = zoek->GetValue().Lower().Strip(wxString::both);
+      std::vector<std::pair<wxString, int>> rij;
+      for (size_t i = 0; i < lv.size(); i++) {
+        const Plek& p = lv[i];
+        if (!z.IsEmpty() && !p.naam.Lower().Contains(z) && !p.soort.Lower().Contains(z) &&
+            !p.notitie.Lower().Contains(z) && !p.telefoon.Lower().Contains(z))
+          continue;
+        rij.emplace_back(p.naam.Lower(), (int)i);
+      }
+      std::sort(rij.begin(), rij.end());
+      for (const auto& r : rij) getoond.push_back(r.second);
+    } else {
+      getoond = plekken->Zoek(zoek->GetValue());
+    }
+    const std::vector<Plek>& bron = lv_bron ? lv : plekken->Alle();
     for (size_t r = 0; r < getoond.size(); r++) {
-      const Plek& p = plekken->Alle()[getoond[r]];
+      const Plek& p = bron[getoond[r]];
       long id = lijst->InsertItem((long)r, p.naam);
       lijst->SetItem(id, 1, p.soort);
       wxString n = p.notitie;
@@ -287,21 +340,103 @@ int PlekkenVenster(wxWindow* ouder, Plekken* plekken, bool kiezen, const wxStrin
       lijst->SetItem(id, 2, n);
     }
     if (!getoond.empty()) lijst->SetItemState(0, wxLIST_STATE_SELECTED, wxLIST_STATE_SELECTED);
-    leeg->Show(plekken->size() == 0);
+    leeg->Show(!lv_bron && plekken->size() == 0);
+    wijzig->SetLabel(lv_bron ? U("Bewaar als plaats…") : wxString("Wijzig"));
+    weg->Show(!lv_bron);
+    opkaart->SetLabel(lv_bron ? U("LVBHB-ligplekken op de kaart tonen")
+                              : wxString("Plaatsen op de kaart tonen"));
+    opkaart->SetValue(lv_bron ? lvbhb->OpKaart() : plekken->OpKaart());
     dlg.Layout();
   };
   auto gekozen = [&]() -> int {
     long r = lijst->GetNextItem(-1, wxLIST_NEXT_ALL, wxLIST_STATE_SELECTED);
     return r >= 0 && r < (long)getoond.size() ? getoond[r] : -1;
   };
+  auto toon_info = [&]() {
+    int i = gekozen();
+    info->Clear();
+    if (i < 0) return;
+    if (!lv_bron) {
+      const Plek& p = plekken->Alle()[i];
+      wxString t = p.soort;
+      if (!p.telefoon.IsEmpty()) t += U(" · tel. ") + p.telefoon;
+      if (!p.notitie.IsEmpty()) t += "\n\n" + p.notitie;
+      info->SetValue(t);
+      return;
+    }
+    const Ligplek* l = lvbhb->Plek(lv_id[i]);
+    if (!l) return;
+    wxString t = lvbhb->CategorieNaam(l->cat);
+    if (!l->plaats.IsEmpty()) t += U(" · ") + l->plaats;
+    if (!l->vaarwater.IsEmpty()) t += U(" · ") + l->vaarwater;
+    t += "\n";
+    wxString d;
+    bool te_ondiep = false;
+    if (l->diepgang_cm > 0) {
+      d = wxString::Format("%.2f m", l->diepgang_cm / 100.0);
+      d.Replace(".", ",");
+      te_ondiep = diepgang > 0 && l->diepgang_cm / 100.0 < diepgang;
+      d = U("Maximale diepgang ") + d + (te_ondiep ? U(" · te ondiep voor je schip") : wxString());
+    } else {
+      d = U("Maximale diepgang onbekend");
+    }
+    info->AppendText(t);
+    if (te_ondiep) info->SetDefaultStyle(wxTextAttr(wxColour(179, 38, 30)));
+    info->AppendText(d + "\n");
+    info->SetDefaultStyle(wxTextAttr(wxNullColour));
+    if (!l->beschrijving.IsEmpty()) info->AppendText("\n" + l->beschrijving + "\n");
+    lvbhb->VraagDetails(l->id, true);
+    const LigplekDetails* det = lvbhb->Details(l->id);
+    if (det) {
+      info->AppendText("\n");
+      for (const auto& k : det->kenmerken) info->AppendText(k.first + ": " + k.second + "\n");
+      for (const auto& w : det->websites) info->AppendText(w.second + "\n");
+    } else if (lvbhb->DetailsBezig(l->id)) {
+      info->AppendText(U("\nDetails ophalen…"));
+    }
+    info->ShowPosition(0);
+  };
   auto bewaar = [&]() {
     plekken->Bewaar();
     if (gewijzigd) gewijzigd();
   };
-  zoek->Bind(wxEVT_TEXT, [&](wxCommandEvent&) { vul(); });
+  // details komen op de achtergrond binnen: het tekstvak bijwerken
+  wxTimer klok(&dlg);
+  long laatst_bezig = -1;
+  dlg.Bind(wxEVT_TIMER, [&](wxTimerEvent&) {
+    int i = gekozen();
+    if (!lv_bron || i < 0) return;
+    long id = lv_id[i];
+    bool bezig = lvbhb->DetailsBezig(id);
+    if (laatst_bezig == id && !bezig) {
+      toon_info();
+      laatst_bezig = -1;
+    } else if (bezig) {
+      laatst_bezig = id;
+    }
+  });
+  klok.Start(1000);
+
+  if (eigen_r) {
+    eigen_r->Bind(wxEVT_RADIOBUTTON, [&](wxCommandEvent&) {
+      lv_bron = false;
+      vul();
+      toon_info();
+    });
+    lv_r->Bind(wxEVT_RADIOBUTTON, [&](wxCommandEvent&) {
+      lv_bron = true;
+      vul();
+      toon_info();
+    });
+  }
+  zoek->Bind(wxEVT_TEXT, [&](wxCommandEvent&) {
+    vul();
+    toon_info();
+  });
   zoek->Bind(wxEVT_TEXT_ENTER, [&](wxCommandEvent&) {
     if (kiezen && gekozen() >= 0) dlg.EndModal(wxID_OK);
   });
+  lijst->Bind(wxEVT_LIST_ITEM_SELECTED, [&](wxListEvent&) { toon_info(); });
   lijst->Bind(wxEVT_LIST_ITEM_ACTIVATED, [&](wxListEvent&) {
     if (kiezen)
       dlg.EndModal(wxID_OK);
@@ -313,6 +448,17 @@ int PlekkenVenster(wxWindow* ouder, Plekken* plekken, bool kiezen, const wxStrin
   wijzig->Bind(wxEVT_BUTTON, [&](wxCommandEvent&) {
     int i = gekozen();
     if (i < 0) return;
+    if (lv_bron) {  // overnemen in de eigen plaatsen
+      Plek p = lv[i];
+      p.soort = "ligplaats";
+      p.telefoon.clear();
+      p.notitie = p.notitie.Left(400);
+      if (!BewerkPlek(&dlg, &p, true)) return;
+      plekken->Voeg(p);
+      bewaar();
+      if (eigen_r) eigen_r->SetLabel(wxString::Format("Mijn plaatsen (%zu)", plekken->size()));
+      return;
+    }
     Plek p = plekken->Alle()[i];
     if (!BewerkPlek(&dlg, &p, false)) return;
     (*plekken)[i] = p;
@@ -321,7 +467,7 @@ int PlekkenVenster(wxWindow* ouder, Plekken* plekken, bool kiezen, const wxStrin
   });
   weg->Bind(wxEVT_BUTTON, [&](wxCommandEvent&) {
     int i = gekozen();
-    if (i < 0) return;
+    if (i < 0 || lv_bron) return;
     if (wxMessageBox(U("Plaats ‘") + plekken->Alle()[i].naam + U("’ verwijderen?"), "Vaarroute",
                      wxYES_NO | wxNO_DEFAULT | wxICON_QUESTION, &dlg) != wxYES)
       return;
@@ -331,15 +477,32 @@ int PlekkenVenster(wxWindow* ouder, Plekken* plekken, bool kiezen, const wxStrin
   });
   kaart->Bind(wxEVT_BUTTON, [&](wxCommandEvent&) {
     int i = gekozen();
-    if (i >= 0 && toon) toon(plekken->Alle()[i]);
+    if (i >= 0 && toon) toon(lv_bron ? lv[i] : plekken->Alle()[i]);
   });
   opkaart->Bind(wxEVT_CHECKBOX, [&](wxCommandEvent&) {
-    plekken->ZetOpKaart(opkaart->GetValue());
-    bewaar();
+    if (lv_bron) {
+      lvbhb->ZetOpKaart(opkaart->GetValue());
+      if (gewijzigd) gewijzigd();
+    } else {
+      plekken->ZetOpKaart(opkaart->GetValue());
+      bewaar();
+    }
   });
   vul();
+  toon_info();
   zoek->SetFocus();
-  int uit = dlg.ShowModal() == wxID_OK ? gekozen() : -1;
+  int uit = -1;
+  if (dlg.ShowModal() == wxID_OK) {
+    int i = gekozen();
+    if (i >= 0 && lv_bron) {
+      if (lvbhb_keuze) *lvbhb_keuze = lv[i];
+      if (lvbhb_keuze) lvbhb_keuze->telefoon.clear();
+      uit = -2;
+    } else {
+      uit = i;
+    }
+  }
+  klok.Stop();
   onthoud();
   return uit;
 }

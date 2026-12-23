@@ -11,7 +11,17 @@
 #include <vector>
 
 #include <wx/event.h>
+#include <wx/datetime.h>
 #include <wx/string.h>
+
+class wxJSONValue;
+
+/// \uXXXX-codes in een JSON-bestand omzetten in gewone tekens (ter plekke).
+bool SchoonJson(const wxString& pad);
+/// JSON-bestand lezen; false bij een fout.
+bool LeesJson(const wxString& pad, wxJSONValue* uit);
+/// "23 dec 14:05"
+wxString Datum(const wxDateTime& t);
 
 struct Laag {
   const char* naam;
