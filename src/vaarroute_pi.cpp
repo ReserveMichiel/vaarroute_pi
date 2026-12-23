@@ -94,7 +94,7 @@ int VaarroutePi::Init() {
   m_menu_via = AddCanvasContextMenuItem(new wxMenuItem(&dummy, -1, "Vaarroute: via hier"), this);
   m_menu_eind = AddCanvasContextMenuItem(new wxMenuItem(&dummy, -1, "Vaarroute: eindig hier"), this);
   m_menu_plek = AddCanvasContextMenuItem(
-      new wxMenuItem(&dummy, -1, U("Vaarroute: bewaar als plek…")), this);
+      new wxMenuItem(&dummy, -1, U("Vaarroute: bewaar als plaats…")), this);
 
   // laatst gebruikte reis, anders de voorbeeldreis
   wxString pad;
@@ -381,7 +381,7 @@ bool VaarroutePi::BewaarPlek(double lat, double lon, wxString* naam) {
   int i = m_plekken->Voeg(p);
   m_plekken->Gebruikt(i);
   if (!m_plekken->Bewaar())
-    wxMessageBox("De plek kon niet worden bewaard.", "Vaarroute", wxOK | wxICON_WARNING);
+    wxMessageBox("De plaats kon niet worden bewaard.", "Vaarroute", wxOK | wxICON_WARNING);
   *naam = p.naam;
   Herteken();
   return true;
@@ -390,7 +390,7 @@ bool VaarroutePi::BewaarPlek(double lat, double lon, wxString* naam) {
 void VaarroutePi::BeheerPlekken() {
   if (!m_plekken) return;
   PlekkenVenster(
-      m_paneel, m_plekken.get(), false, "Plekken", [this] { Herteken(); },
+      m_paneel, m_plekken.get(), false, "Plaatsen", [this] { Herteken(); },
       [this](const Plek& p) { SpringNaar(p.lat, p.lon, m_geselecteerd); });
 }
 
@@ -464,9 +464,18 @@ void VaarroutePi::KiesOpKaart(int soort) {
   Herteken();
 }
 
+void VaarroutePi::WisReis() {
+  m_reis = Reis();
+  m_reis_geladen = false;
+  m_geselecteerd = -1;
+  if (m_paneel) m_paneel->ToonReis(nullptr);
+  Herteken();
+}
+
 void VaarroutePi::StopKiezen() {
   if (m_kiezen < 0) return;
   m_kiezen = -1;
+  m_kies_knop = false;
   if (wxWindow* c = GetOCPNCanvasWindow()) c->SetCursor(wxCursor(wxCURSOR_ARROW));
   Herteken();
 }
@@ -491,7 +500,20 @@ bool VaarroutePi::MouseEventHook(wxMouseEvent& ev) {
       if (m_paneel) m_paneel->EindeKiezen();
       return true;
     }
+    // Slepen verschuift de kaart zoals altijd; alleen een klik (indrukken en
+    // loslaten op bijna dezelfde plek) zet het punt.
+    if (ev.LeftDown()) {
+      m_kies_neer = ev.GetPosition();
+      m_kies_knop = true;
+      return false;
+    }
+    if (ev.Dragging()) return false;
     if (ev.LeftUp()) {
+      wxPoint q = ev.GetPosition();
+      bool klik = m_kies_knop && std::abs(q.x - m_kies_neer.x) <= 4 &&
+                  std::abs(q.y - m_kies_neer.y) <= 4;
+      m_kies_knop = false;
+      if (!klik) return false;  // einde van het slepen: aan OpenCPN
       int ci = GetCanvasIndexUnderMouse();
       if (ci < 0 || ci > 1 || !m_vp_ok[ci]) return true;
       double lat, lon;

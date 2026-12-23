@@ -79,6 +79,8 @@ public:
   /// Kiezen op de kaart: de volgende klik op de kaart wordt start (0), via (1) of eind (2).
   void KiesOpKaart(int soort);
   void StopKiezen();
+  /// Schone lei: geen reis meer op de kaart en in het paneel.
+  void WisReis();
   bool KeyboardEventHook(wxKeyEvent& event) override;
   wxArrayString Vaarwegnamen() const;
   /// Plan een reis en toon hem. Geeft een foutmelding terug, of leeg.
@@ -110,6 +112,8 @@ private:
   PlugIn_ViewPort m_vp[2];  // laatst getekende kaartbeeld per kaartvenster
   bool m_vp_ok[2] = {false, false};
   wxPoint m_muis_neer;
+  wxPoint m_kies_neer;
+  bool m_kies_knop = false;  // linkerknop ingedrukt tijdens kiezen op de kaart
   Gegevens* m_gegevens = nullptr;
   std::unique_ptr<Netwerk> m_netwerk;
   std::thread m_laad;

@@ -7,6 +7,9 @@
 #include <set>
 
 #include <wx/filedlg.h>
+#ifdef __WXMSW__
+#include <wx/msw/wrapcctl.h>
+#endif
 #include <wx/wrapsizer.h>
 
 #include "vaarroute_pi.h"
@@ -18,7 +21,7 @@ namespace {
 enum {
   ID_PLANNEN = wxID_HIGHEST + 300, ID_PLEKKEN, ID_MEER, ID_SCHIP, ID_PLAN, ID_BEWAAR_REIS,
   ID_OPGESLAGEN, ID_SLUIT, ID_GPS, ID_VAN_KAART, ID_VAN_PLEK, ID_NAAR_KAART, ID_NAAR_PLEK,
-  ID_NAAR_BEWAAR, ID_VIA_PLUS, ID_KIES_STOP,
+  ID_NAAR_BEWAAR, ID_VIA_PLUS, ID_KIES_STOP, ID_WIS, ID_START,
   // menu's
   ID_M_FILTER, ID_M_LAAD, ID_M_GPX, ID_M_BIJWERKEN, ID_M_PLEKKEN, ID_M_REIZEN, ID_M_VIA_PLEK,
   ID_M_VIA_KAART, ID_M_VIA_VAARWEG, ID_M_REIS_BEHEER, ID_M_REIS0  // ID_M_REIS0 + i: reis i
@@ -41,6 +44,15 @@ wxStaticText* Label(wxWindow* ouder, const wxString& t, bool grijs = true) {
   auto* l = new wxStaticText(ouder, wxID_ANY, t);
   if (grijs) l->SetForegroundColour(ui::GRIJS);
   return l;
+}
+
+/// Datum als "23 dec 2026": de maand afgekort, in de taal van Windows.
+void MaandAfgekort(wxDatePickerCtrl* d) {
+#ifdef __WXMSW__
+  ::SendMessageW((HWND)d->GetHWND(), DTM_SETFORMATW, 0, (LPARAM)L"d MMM yyyy");
+#else
+  (void)d;
+#endif
 }
 
 wxWindow* Streep(wxWindow* ouder) {
@@ -77,7 +89,8 @@ RoutePaneel::RoutePaneel(wxWindow* ouder, VaarroutePi* plugin)
   SetBackgroundColour(ui::ACHTERGROND);
   auto* hoofd = new wxBoxSizer(wxVERTICAL);
   BouwKop(hoofd);
-  hoofd->Add(Streep(this), 0, wxEXPAND);
+  m_kop_streep = Streep(this);
+  hoofd->Add(m_kop_streep, 0, wxEXPAND);
 
   // de lijst
   m_lijstdeel = new wxPanel(this);
@@ -120,8 +133,7 @@ RoutePaneel::RoutePaneel(wxWindow* ouder, VaarroutePi* plugin)
   BouwVoet(hoofd);
   SetSizer(hoofd);
 
-  Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { ToonPlannen(!PlanblokOpen()); }, ID_PLANNEN);
-  Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { ToonPlannen(false); }, ID_SLUIT);
+  Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { ToonPlannen(true); }, ID_PLANNEN);
   Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { m_plugin->BeheerPlekken(); }, ID_PLEKKEN);
   Bind(wxEVT_BUTTON, &RoutePaneel::OnMeer, this, ID_MEER);
   Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { m_plugin->BewerkSchip(); }, ID_SCHIP);
@@ -153,12 +165,14 @@ void RoutePaneel::BouwKop(wxSizer* hoofd) {
   m_sub->SetForegroundColour(ui::GRIJS);
   teksten->Add(m_sub, 0, wxEXPAND | wxTOP, FromDIP(1));
   kop->Add(teksten, 1, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(8));
-  kop->Add(new ui::Knop(this, ID_PLANNEN, "", ui::Icoon::SPELD, 0, U("Reis plannen")), 0,
-           wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(6));
-  kop->Add(new ui::Knop(this, ID_PLEKKEN, "", ui::Icoon::BLADWIJZER, 0, U("Plekken")), 0,
+  kop->Add(new ui::Knop(this, ID_PLANNEN, "Routes", ui::Icoon::TERUG, 0,
+                        U("Terug naar de routes en de planning")),
+           0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(6));
+  kop->Add(new ui::Knop(this, ID_PLEKKEN, "", ui::Icoon::BLADWIJZER, 0, U("Plaatsen")), 0,
            wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(6));
   kop->Add(new ui::Knop(this, ID_MEER, "", ui::Icoon::MEER, 0, U("Meer")), 0,
            wxALIGN_CENTER_VERTICAL);
+  m_kop = kop;
   hoofd->Add(kop, 0, wxEXPAND | wxALL, FromDIP(12));
 }
 
@@ -191,51 +205,44 @@ void RoutePaneel::BouwPlandeel(wxSizer* hoofd) {
   wxWindow* p = m_plandeel;
   auto* s = new wxBoxSizer(wxVERTICAL);
 
+  // kop: icoon, titel, opgeslagen reizen, wissen
   auto* kop = new wxBoxSizer(wxHORIZONTAL);
-  auto* titel = Label(p, "Reis plannen", false);
+  kop->Add(new ui::Knop(p, wxID_ANY, "", ui::Icoon::ROUTE, 3), 0, wxALIGN_CENTER_VERTICAL);
+  auto* titel = new wxStaticText(p, wxID_ANY, "Reis plannen", wxDefaultPosition, wxDefaultSize,
+                                 wxST_ELLIPSIZE_END);
   wxFont f = titel->GetFont();
   f.SetPointSize(f.GetPointSize() + 2);
   f.SetWeight(wxFONTWEIGHT_SEMIBOLD);
   titel->SetFont(f);
-  kop->Add(titel, 1, wxALIGN_CENTER_VERTICAL);
-  kop->Add(new ui::Knop(p, ID_OPGESLAGEN, U("Opgeslagen reizen ▾")), 0,
-           wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(6));
-  kop->Add(new ui::Knop(p, ID_SLUIT, "", ui::Icoon::SLUIT, 0, U("Planning sluiten")), 0,
-           wxALIGN_CENTER_VERTICAL);
+  titel->SetForegroundColour(ui::TEKST);
+  titel->SetMinSize(wxSize(FromDIP(40), -1));
+  kop->Add(titel, 1, wxALIGN_CENTER_VERTICAL | wxLEFT | wxRIGHT, FromDIP(6));
+  m_reizen_knop = new ui::Knop(p, ID_OPGESLAGEN, U("Opgeslagen reizen ▾"), ui::Icoon::GEEN, 0,
+                               U("Opgeslagen reizen"));
+  kop->Add(m_reizen_knop, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(6));
+  kop->Add(new ui::Knop(p, ID_WIS, "Wis", ui::Icoon::WIS, 0, U("Alles wissen en opnieuw beginnen")),
+           0, wxALIGN_CENTER_VERTICAL);
   s->Add(kop, 0, wxEXPAND | wxALL, FromDIP(12));
 
-  auto* g = new wxFlexGridSizer(2, FromDIP(8), FromDIP(8));
+  auto* g = new wxFlexGridSizer(2, FromDIP(8), FromDIP(6));
   g->AddGrowableCol(1);
   auto rij = [&](const char* label, std::vector<wxWindow*> knoppen, ui::Knop* veld) {
     g->Add(Label(p, U(label)), 0, wxALIGN_CENTER_VERTICAL);
     auto* r = new wxBoxSizer(wxHORIZONTAL);
+    veld->SetMinSize(wxSize(FromDIP(40), -1));
     r->Add(veld, 1, wxALIGN_CENTER_VERTICAL);
     for (auto* k : knoppen) r->Add(k, 0, wxALIGN_CENTER_VERTICAL | wxLEFT, FromDIP(6));
     g->Add(r, 1, wxEXPAND);
   };
-  m_van_veld = new ui::Knop(p, wxID_ANY, "", ui::Icoon::GEEN, 4);
-  m_van_kaart = new ui::Knop(p, ID_VAN_KAART, "", ui::Icoon::RICHTKRUIS, 0, U("Kies op de kaart"));
-  rij("Van",
-      {m_van_kaart, new ui::Knop(p, ID_GPS, "", ui::Icoon::GPS, 0, U("Mijn positie (GPS)")),
-       new ui::Knop(p, ID_VAN_PLEK, "", ui::Icoon::BLADWIJZER, 0, U("Kies een opgeslagen plek"))},
-      m_van_veld);
-  m_naar_veld = new ui::Knop(p, wxID_ANY, "", ui::Icoon::GEEN, 4);
-  m_naar_kaart = new ui::Knop(p, ID_NAAR_KAART, "", ui::Icoon::RICHTKRUIS, 0, U("Kies op de kaart"));
-  rij("Naar",
-      {m_naar_kaart,
-       new ui::Knop(p, ID_NAAR_PLEK, "", ui::Icoon::BLADWIJZER, 0, U("Kies een opgeslagen plek")),
-       new ui::Knop(p, ID_NAAR_BEWAAR, "", ui::Icoon::BEWAAR, 0, U("Bewaar het eindpunt als plek"))},
-      m_naar_veld);
-  g->Add(Label(p, "Via"), 0, wxALIGN_TOP | wxTOP, FromDIP(4));
-  m_via_paneel = new wxPanel(p);
-  m_via_paneel->SetBackgroundColour(ui::ACHTERGROND);
-  m_via_sizer = new wxWrapSizer(wxHORIZONTAL);
-  m_via_paneel->SetSizer(m_via_sizer);
-  g->Add(m_via_paneel, 1, wxEXPAND);
-  g->Add(Label(p, "Periode"), 0, wxALIGN_CENTER_VERTICAL);
+  // wanneer
+  g->Add(Label(p, "Wanneer"), 0, wxALIGN_CENTER_VERTICAL);
   auto* per = new wxBoxSizer(wxHORIZONTAL);
   m_datum_van = new wxDatePickerCtrl(p, wxID_ANY);
   m_datum_tot = new wxDatePickerCtrl(p, wxID_ANY);
+  for (auto* d : {m_datum_van, m_datum_tot}) {
+    MaandAfgekort(d);
+    d->SetMinSize(wxSize(FromDIP(60), -1));
+  }
   m_datum_van->Bind(wxEVT_DATE_CHANGED, [this](wxDateEvent& e) {
     if (m_datum_tot->GetValue() < e.GetDate()) m_datum_tot->SetValue(e.GetDate());
   });
@@ -243,11 +250,33 @@ void RoutePaneel::BouwPlandeel(wxSizer* hoofd) {
   per->Add(Label(p, "t/m"), 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(6));
   per->Add(m_datum_tot, 1);
   g->Add(per, 1, wxEXPAND);
+  // van en naar
+  m_van_veld = new ui::Knop(p, wxID_ANY, "", ui::Icoon::GEEN, 4);
+  m_van_kaart = new ui::Knop(p, ID_VAN_KAART, "", ui::Icoon::SPELD, 0, U("Kies op de kaart"));
+  rij("Van",
+      {m_van_kaart, new ui::Knop(p, ID_GPS, "", ui::Icoon::RICHTKRUIS, 0, U("Mijn positie")),
+       new ui::Knop(p, ID_VAN_PLEK, "", ui::Icoon::BLADWIJZER, 0, U("Kies een plaats"))},
+      m_van_veld);
+  m_naar_veld = new ui::Knop(p, wxID_ANY, "", ui::Icoon::GEEN, 4);
+  m_naar_kaart = new ui::Knop(p, ID_NAAR_KAART, "", ui::Icoon::SPELD, 0, U("Kies op de kaart"));
+  rij("Naar",
+      {m_naar_kaart,
+       new ui::Knop(p, ID_NAAR_PLEK, "", ui::Icoon::BLADWIJZER, 0, U("Kies een plaats")),
+       new ui::Knop(p, ID_NAAR_BEWAAR, "", ui::Icoon::BEWAAR, 0, U("Bewaar als plaats"))},
+      m_naar_veld);
+  g->Add(Label(p, "Via"), 0, wxALIGN_TOP | wxTOP, FromDIP(4));
+  m_via_paneel = new wxPanel(p);
+  m_via_paneel->SetBackgroundColour(ui::ACHTERGROND);
+  m_via_sizer = new wxWrapSizer(wxHORIZONTAL);
+  m_via_paneel->SetSizer(m_via_sizer);
+  m_via_paneel->SetMinSize(wxSize(FromDIP(40), -1));
+  g->Add(m_via_paneel, 1, wxEXPAND);
   s->Add(g, 0, wxEXPAND | wxLEFT | wxRIGHT, FromDIP(12));
 
   auto* knoppen = new wxBoxSizer(wxHORIZONTAL);
-  knoppen->Add(new ui::Knop(p, ID_PLAN, "Plan route", ui::Icoon::GEEN, 1), 1,
-               wxRIGHT, FromDIP(8));
+  auto* plan = new ui::Knop(p, ID_PLAN, "Plan route", ui::Icoon::GEEN, 1);
+  plan->SetMinSize(wxSize(FromDIP(60), -1));
+  knoppen->Add(plan, 1, wxRIGHT, FromDIP(8));
   knoppen->Add(new ui::Knop(p, ID_BEWAAR_REIS, "Bewaar reis", ui::Icoon::GEEN, 2), 0);
   s->Add(knoppen, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, FromDIP(12));
 
@@ -255,8 +284,7 @@ void RoutePaneel::BouwPlandeel(wxSizer* hoofd) {
   m_kies_hint = new wxPanel(p);
   m_kies_hint->SetBackgroundColour(wxColour(255, 244, 214));
   auto* kh = new wxBoxSizer(wxHORIZONTAL);
-  m_kies_tekst = new wxStaticText(m_kies_hint, wxID_ANY, "");
-  m_kies_tekst->SetForegroundColour(wxColour(90, 66, 0));
+  m_kies_tekst = new ui::Tekst(m_kies_hint, wxColour(90, 66, 0));
   kh->Add(m_kies_tekst, 1, wxALIGN_CENTER_VERTICAL | wxALL, FromDIP(8));
   kh->Add(new ui::Knop(m_kies_hint, ID_KIES_STOP, "Stop", ui::Icoon::GEEN, 3), 0,
           wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(8));
@@ -264,10 +292,9 @@ void RoutePaneel::BouwPlandeel(wxSizer* hoofd) {
   s->Add(m_kies_hint, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, FromDIP(12));
   m_kies_hint->Hide();
 
-  m_netwerk_status = Label(p, "");
+  m_netwerk_status = new ui::Tekst(p, ui::GRIJS);
   s->Add(m_netwerk_status, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, FromDIP(12));
-  m_plan_melding = new wxStaticText(p, wxID_ANY, "");
-  m_plan_melding->SetForegroundColour(ui::ROOD_TEKST);
+  m_plan_melding = new ui::Tekst(p, ui::ROOD_TEKST);
   s->Add(m_plan_melding, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, FromDIP(6));
 
   m_routes_kop = Label(p, "ROUTES");
@@ -276,14 +303,34 @@ void RoutePaneel::BouwPlandeel(wxSizer* hoofd) {
   m_routes_kop->SetFont(rk);
   s->Add(m_routes_kop, 0, wxLEFT | wxRIGHT | wxTOP, FromDIP(12));
   m_routes_sizer = new wxBoxSizer(wxVERTICAL);
-  s->Add(m_routes_sizer, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP | wxBOTTOM, FromDIP(12));
+  s->Add(m_routes_sizer, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, FromDIP(12));
+  m_start = new ui::Knop(p, ID_START, "Start route A", ui::Icoon::GEEN, 1);
+  m_start->SetMinSize(wxSize(FromDIP(60), FromDIP(40)));
+  s->Add(m_start, 0, wxEXPAND | wxLEFT | wxRIGHT, FromDIP(12));
+  s->AddSpacer(FromDIP(12));
   m_plandeel->SetSizer(s);
   hoofd->Add(m_plandeel, 1, wxEXPAND);
   m_plandeel->Hide();
 
+  // smal paneel: kortere knop in de kop, en alles op de breedte van het paneel
+  m_plandeel->Bind(wxEVT_SIZE, [this](wxSizeEvent& e) {
+    e.Skip();
+    bool smal = e.GetSize().GetWidth() < FromDIP(380);
+    wxString t = smal ? U("Reizen ▾") : U("Opgeslagen reizen ▾");
+    if (m_reizen_knop->Tekst() != t) {
+      m_reizen_knop->ZetTekst(t);
+      CallAfter([this] {
+        m_plandeel->Layout();
+        m_plandeel->FitInside();
+      });
+    }
+  });
+
   m_plandeel->Bind(wxEVT_BUTTON, &RoutePaneel::OnPlan, this, ID_PLAN);
   m_plandeel->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { BewaarReis(); }, ID_BEWAAR_REIS);
   m_plandeel->Bind(wxEVT_BUTTON, &RoutePaneel::OnOpgeslagen, this, ID_OPGESLAGEN);
+  m_plandeel->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { Wis(); }, ID_WIS);
+  m_plandeel->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { StartRoute(m_route); }, ID_START);
   m_plandeel->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { StartKiezen(0); }, ID_VAN_KAART);
   m_plandeel->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { StartKiezen(2); }, ID_NAAR_KAART);
   m_plandeel->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { KiesPlek(0); }, ID_VAN_PLEK);
@@ -293,15 +340,14 @@ void RoutePaneel::BouwPlandeel(wxSizer* hoofd) {
     EindeKiezen();
   }, ID_KIES_STOP);
   m_plandeel->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
+    PlanPunt pp;
+    pp.gezet = pp.gps = true;
     double lat, lon;
-    if (m_plugin->MijnPositie(&lat, &lon)) {
-      PlanPunt pp;
-      pp.gezet = pp.gps = true;
-      pp.p = LL{lon, lat};
-      ZetPunt(0, pp);
-    } else {
-      Melding(U("Positie onbekend: geen GPS-positie ontvangen. Kies de start op de kaart."));
-    }
+    if (m_plugin->MijnPositie(&lat, &lon)) pp.p = LL{lon, lat};
+    ZetPunt(0, pp);
+    if (!m_plugin->MijnPositie(&lat, &lon))
+      Melding(U("Positie nu onbekend: geen GPS-positie ontvangen. Bij het plannen wordt de "
+                "positie van dat moment gebruikt."));
   }, ID_GPS);
   m_plandeel->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
     if (!m_naar.gezet) {
@@ -315,7 +361,36 @@ void RoutePaneel::BouwPlandeel(wxSizer* hoofd) {
     }
   }, ID_NAAR_BEWAAR);
   m_van.gps = m_van.gezet = true;
+  m_datum_van->SetValue(wxDateTime::Today());
+  m_datum_tot->SetValue(wxDateTime::Today());
   VulPlandeel();
+}
+
+void RoutePaneel::Wis() {
+  if (m_kiezen >= 0) {
+    m_plugin->StopKiezen();
+    EindeKiezen();
+  }
+  m_van = PlanPunt();
+  m_van.gps = m_van.gezet = true;
+  m_naar = PlanPunt();
+  m_via.clear();
+  m_via_vaarweg.Clear();
+  m_gewenste_route.Clear();
+  m_datum_van->SetValue(wxDateTime::Today());
+  m_datum_tot->SetValue(wxDateTime::Today());
+  Melding("");
+  ZetNetwerkStatus("");
+  m_plugin->WisReis();  // roept ToonReis(nullptr) aan
+  VulPlandeel();
+  m_plugin->Herteken();
+}
+
+void RoutePaneel::StartRoute(int i) {
+  if (!m_reis || i < 0 || i >= (int)m_reis->routes.size()) return;
+  if (i != m_route) KiesRoute(i);
+  ToonPlannen(false);
+  m_lijst->ScrollNaarActueel();
 }
 
 // ---------------------------------------------------------------------------
@@ -330,6 +405,7 @@ void RoutePaneel::ToonReis(const Reis* reis) {
   VulRoutekaarten();
   WerkKopBij();
   Bouw();
+  if (!reis && !PlanblokOpen()) ToonPlannen(true);
 }
 
 wxString RoutePaneel::TijdTot(double km) const {
@@ -350,7 +426,7 @@ wxString RoutePaneel::Vaartijd(double km, int bruggen, int sluizen) const {
 void RoutePaneel::WerkKopBij() {
   if (!m_reis || m_reis->routes.empty()) {
     m_titel->SetLabel(m_reis ? m_reis->naam : wxString("Geen reis"));
-    m_sub->SetLabel(U("Plan een reis met de speld rechtsboven."));
+    m_sub->SetLabel("");
     Layout();
     m_redenen->Hide();
     return;
@@ -549,7 +625,7 @@ void RoutePaneel::OnMeer(wxCommandEvent& e) {
   m.AppendCheckItem(ID_M_FILTER, "Verberg vrije doorvaarten")->Check(m_filter_aan);
   m.AppendSeparator();
   m.Append(ID_M_REIZEN, U("Opgeslagen reizen beheren…"));
-  m.Append(ID_M_PLEKKEN, U("Plekken beheren…"));
+  m.Append(ID_M_PLEKKEN, U("Plaatsen beheren…"));
   m.AppendSeparator();
   m.Append(ID_M_LAAD, U("Reis laden uit bestand…"));
   m.Append(ID_M_GPX, U("Route exporteren als GPX…"))->Enable(m_reis != nullptr);
@@ -588,6 +664,8 @@ void RoutePaneel::ToonPlannen(bool tonen) {
   }
   m_plandeel->Show(tonen);
   m_lijstdeel->Show(!tonen);
+  GetSizer()->Show(m_kop, !tonen, true);
+  m_kop_streep->Show(!tonen);
   if (tonen) VulPlandeel();
   Layout();
   m_plandeel->FitInside();
@@ -595,7 +673,7 @@ void RoutePaneel::ToonPlannen(bool tonen) {
 }
 
 wxString RoutePaneel::PuntTekst(const PlanPunt& p) const {
-  if (!p.gezet) return U("kies op de kaart of een plek");
+  if (!p.gezet) return U("kies op de kaart of een plaats");
   if (!p.naam.IsEmpty()) return p.naam;
   if (p.gps) return U("Mijn positie (GPS)");
   return wxString::Format(U("%.4f° N  %.4f° O"), p.p.lat, p.p.lon);
@@ -630,11 +708,11 @@ void RoutePaneel::VulPlandeel() {
     chip(m_via_vaarweg[i], [this, i] {
       if (i < m_via_vaarweg.size()) m_via_vaarweg.RemoveAt(i);
     });
-  m_via_plus = new ui::Knop(m_via_paneel, ID_VIA_PLUS, U("+ plek, kaart of vaarweg"),
+  m_via_plus = new ui::Knop(m_via_paneel, ID_VIA_PLUS, U("+ plaats, kaart of vaarweg"),
                             ui::Icoon::GEEN, 3);
   m_via_plus->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
     wxMenu m;
-    m.Append(ID_M_VIA_PLEK, U("Opgeslagen plek…"));
+    m.Append(ID_M_VIA_PLEK, U("Plaats…"));
     m.Append(ID_M_VIA_KAART, "Kies op de kaart");
     m.Append(ID_M_VIA_VAARWEG, U("Vaarweg…"));
     int k = m_via_plus->GetPopupMenuSelectionFromUser(m, wxPoint(0, m_via_plus->GetSize().y));
@@ -658,7 +736,7 @@ void RoutePaneel::ZetPunt(int soort, const PlanPunt& p) {
     m_via.push_back(p);
   else
     m_naar = p;
-  m_plan_melding->SetLabel("");
+  m_plan_melding->Zet("");
   VulPlandeel();
   m_plugin->Herteken();
 }
@@ -672,7 +750,7 @@ void RoutePaneel::ZetPlanPunt(int soort, double lat, double lon) {
 }
 
 void RoutePaneel::KiesPlek(int soort) {
-  static const char* T[3] = {"Start: kies een plek", "Via: kies een plek", "Naar: kies een plek"};
+  static const char* T[3] = {"Van: kies een plaats", "Via: kies een plaats", "Naar: kies een plaats"};
   Plek pl;
   if (!m_plugin->KiesPlek(U(T[soort]), &pl)) return;
   PlanPunt p;
@@ -687,7 +765,7 @@ void RoutePaneel::StartKiezen(int soort) {
                              "Klik op de kaart voor een via-punt",
                              "Klik op de kaart voor het eindpunt"};
   m_kiezen = soort;
-  m_kies_tekst->SetLabel(U(T[soort]) + U(" · Esc om te stoppen"));
+  m_kies_tekst->Zet(U(T[soort]) + U(" · Esc stopt"));
   m_kies_hint->Show();
   m_van_kaart->ZetActief(soort == 0);
   m_naar_kaart->ZetActief(soort == 2);
@@ -725,16 +803,15 @@ void RoutePaneel::VoegVaarwegToe() {
 }
 
 void RoutePaneel::Melding(const wxString& t) {
-  m_plan_melding->SetLabel(t);
-  m_plan_melding->Wrap(std::max(FromDIP(150), GetClientSize().GetWidth() - FromDIP(30)));
+  m_plan_melding->Zet(t);
   m_plandeel->Layout();
   m_plandeel->FitInside();
 }
 
 void RoutePaneel::ZetNetwerkStatus(const wxString& tekst) {
-  m_netwerk_status->SetLabel(tekst);
-  m_netwerk_status->Show(!tekst.IsEmpty());
+  m_netwerk_status->Zet(tekst);
   m_plandeel->Layout();
+  m_plandeel->FitInside();
 }
 
 std::vector<std::pair<int, LL>> RoutePaneel::PlanPunten() const {
@@ -755,13 +832,13 @@ void RoutePaneel::OnPlan(wxCommandEvent&) {
   if (m_van.gps) {  // 'mijn positie': de positie van nu
     double lat, lon;
     if (!m_plugin->MijnPositie(&lat, &lon)) {
-      Melding(U("Geen GPS-positie: kies de start op de kaart of een plek."));
+      Melding(U("Geen GPS-positie: kies het vertrekpunt op de kaart of een plaats."));
       return;
     }
     van = LL{lon, lat};
   }
   if (!m_naar.gezet) {
-    Melding(U("Kies eerst een eindpunt: op de kaart (richtkruis) of een plek."));
+    Melding(U("Kies eerst waarheen: op de kaart (speld) of een plaats."));
     return;
   }
   std::vector<LL> via;
@@ -819,13 +896,16 @@ void RoutePaneel::VulRoutekaarten() {
       int ri = (int)i;
       auto* k = new ui::RouteKaart(m_plandeel, wxString::Format("Route %c", char('A' + i)),
                                    Afstand(r.km) + U(" · ") + Vaartijd(r.km, open, sluizen), pt,
-                                   rood, [this, ri] { KiesRoute(ri); });
+                                   rood, [this, ri] { KiesRoute(ri); },
+                                   [this, ri] { StartRoute(ri); });
       m_kaarten.push_back(k);
       m_routes_sizer->Add(k, 0, wxEXPAND | wxBOTTOM, FromDIP(8));
     }
     m_route = keuze;
     for (size_t i = 0; i < m_kaarten.size(); i++) m_kaarten[i]->ZetGekozen((int)i == m_route);
   }
+  m_start->ZetTekst(wxString::Format("Start route %c", char('A' + m_route)));
+  m_start->Show(er_zijn);
   m_plandeel->Layout();
   m_plandeel->FitInside();
 }
@@ -834,6 +914,7 @@ void RoutePaneel::KiesRoute(int i) {
   if (!m_reis || i < 0 || i >= (int)m_reis->routes.size()) return;
   m_route = i;
   for (size_t k = 0; k < m_kaarten.size(); k++) m_kaarten[k]->ZetGekozen((int)k == i);
+  m_start->ZetTekst(wxString::Format("Start route %c", char('A' + i)));
   m_gekozen_sector = -1;
   m_lijst->VergeetOpen();
   Bouw();
@@ -881,8 +962,7 @@ void RoutePaneel::LaadOpgeslagen(const OpgeslagenReis& r) {
   m_datum_tot->SetValue(wxDateTime::Today());
   VulPlandeel();
   Melding("");
-  m_netwerk_status->SetLabel(U("‘") + r.naam + U("’ geladen. Kies de periode en klik op Plan route."));
-  m_netwerk_status->Show();
+  m_netwerk_status->Zet(U("‘") + r.naam + U("’ geladen. Kies wanneer en klik op Plan route."));
   m_plandeel->Layout();
   m_plugin->Herteken();
 }
@@ -922,7 +1002,6 @@ void RoutePaneel::BewaarReis() {
     Melding("");
   else
     Melding("De reis kon niet worden bewaard.");
-  m_netwerk_status->SetLabel(U("Reis ‘") + naam + U("’ bewaard."));
-  m_netwerk_status->Show();
+  m_netwerk_status->Zet(U("Reis ‘") + naam + U("’ bewaard."));
   m_plandeel->Layout();
 }

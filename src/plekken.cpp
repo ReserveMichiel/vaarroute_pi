@@ -4,6 +4,13 @@
 
 #include <algorithm>
 
+#include <wx/display.h>
+#include <wx/fileconf.h>
+
+#include "ocpn_plugin.h"
+
+#include <algorithm>
+
 #include <wx/ffile.h>
 #include <wx/listctrl.h>
 #include <wx/filename.h>
@@ -141,7 +148,7 @@ std::vector<int> Plekken::Zoek(const wxString& tekst) const {
 // ---------------------------------------------------------------------------
 
 bool BewerkPlek(wxWindow* ouder, Plek* p, bool nieuw) {
-  wxDialog dlg(ouder, wxID_ANY, nieuw ? U("Bewaar als plek") : U("Plek wijzigen"));
+  wxDialog dlg(ouder, wxID_ANY, nieuw ? U("Bewaar als plaats") : U("Plaats wijzigen"));
   auto* g = new wxFlexGridSizer(2, 6, 10);
   g->AddGrowableCol(1);
   auto label = [&](const wxString& t) {
@@ -172,7 +179,7 @@ bool BewerkPlek(wxWindow* ouder, Plek* p, bool nieuw) {
   auto* hoofd = new wxBoxSizer(wxVERTICAL);
   hoofd->Add(g, 1, wxEXPAND | wxALL, 12);
   auto* uitleg = new wxStaticText(
-      &dlg, wxID_ANY, U("Tip: wat vóór de haakjes staat (\"Leiden\") groepeert plekken in de lijst."));
+      &dlg, wxID_ANY, U("Tip: wat vóór de haakjes staat (\"Leiden\") groepeert plaatsen in de lijst."));
   uitleg->SetForegroundColour(wxSystemSettings::GetColour(wxSYS_COLOUR_GRAYTEXT));
   hoofd->Add(uitleg, 0, wxLEFT | wxRIGHT, 12);
   hoofd->Add(dlg.CreateStdDialogButtonSizer(wxOK | wxCANCEL), 0, wxEXPAND | wxALL, 12);
@@ -181,7 +188,7 @@ bool BewerkPlek(wxWindow* ouder, Plek* p, bool nieuw) {
   while (dlg.ShowModal() == wxID_OK) {
     wxString n = naam->GetValue().Strip(wxString::both);
     if (n.IsEmpty()) {
-      wxMessageBox("Geef de plek een naam.", "Vaarroute", wxOK | wxICON_INFORMATION, &dlg);
+      wxMessageBox("Geef de plaats een naam.", "Vaarroute", wxOK | wxICON_INFORMATION, &dlg);
       continue;
     }
     p->naam = n;
@@ -195,8 +202,41 @@ bool BewerkPlek(wxWindow* ouder, Plek* p, bool nieuw) {
 
 int PlekkenVenster(wxWindow* ouder, Plekken* plekken, bool kiezen, const wxString& titel,
                    std::function<void()> gewijzigd, std::function<void(const Plek&)> toon) {
-  wxDialog dlg(ouder, wxID_ANY, titel, wxDefaultPosition, wxSize(520, 520),
+  wxDialog dlg(ouder, wxID_ANY, titel, wxDefaultPosition, wxDefaultSize,
                wxDEFAULT_DIALOG_STYLE | wxRESIZE_BORDER);
+  // plaats: links naast het paneel, bovenkant gelijk; daarna zoals de schipper het liet
+  wxFileConfig* conf = GetOCPNConfigObject();
+  wxRect vak(-1, -1, dlg.FromDIP(560), dlg.FromDIP(640));
+  if (ouder) {
+    wxRect p = ouder->GetScreenRect();
+    vak.height = std::max(dlg.FromDIP(420), std::min(p.height - dlg.FromDIP(40), dlg.FromDIP(760)));
+    vak.x = p.x - vak.width - dlg.FromDIP(8);
+    vak.y = p.y + dlg.FromDIP(8);
+  }
+  if (conf) {
+    conf->SetPath("/PlugIns/Vaarroute/PlaatsenVenster");
+    conf->Read("X", &vak.x, vak.x);
+    conf->Read("Y", &vak.y, vak.y);
+    conf->Read("B", &vak.width, vak.width);
+    conf->Read("H", &vak.height, vak.height);
+  }
+  // nooit buiten beeld
+  int scherm = wxDisplay::GetFromPoint(wxPoint(vak.x + vak.width / 2, vak.y + 10));
+  wxRect s = wxDisplay(scherm == wxNOT_FOUND ? 0 : scherm).GetClientArea();
+  vak.width = std::min(vak.width, s.width);
+  vak.height = std::min(vak.height, s.height);
+  vak.x = std::max(s.x, std::min(vak.x, s.GetRight() - vak.width));
+  vak.y = std::max(s.y, std::min(vak.y, s.GetBottom() - vak.height));
+  dlg.SetSize(vak);
+  auto onthoud = [&dlg, conf] {
+    if (!conf) return;
+    wxRect r = dlg.GetScreenRect();
+    conf->SetPath("/PlugIns/Vaarroute/PlaatsenVenster");
+    conf->Write("X", r.x);
+    conf->Write("Y", r.y);
+    conf->Write("B", r.width);
+    conf->Write("H", r.height);
+  };
   auto* hoofd = new wxBoxSizer(wxVERTICAL);
   auto* zoek = new wxTextCtrl(&dlg, wxID_ANY, "", wxDefaultPosition, wxDefaultSize,
                               wxTE_PROCESS_ENTER);
@@ -209,11 +249,11 @@ int PlekkenVenster(wxWindow* ouder, Plekken* plekken, bool kiezen, const wxStrin
   lijst->AppendColumn("Notitie", wxLIST_FORMAT_LEFT, 200);
   hoofd->Add(lijst, 1, wxEXPAND | wxLEFT | wxRIGHT, 10);
   auto* leeg = new wxStaticText(&dlg, wxID_ANY,
-                                U("Nog geen plekken. Bewaar een plek met rechts klikken op de "
-                                  "kaart → ‘Vaarroute: bewaar als plek…’."));
+                                U("Nog geen plaatsen. Bewaar een plaats met rechts klikken op de "
+                                  "kaart → ‘Vaarroute: bewaar als plaats…’."));
   leeg->SetForegroundColour(wxSystemSettings::GetColour(wxSYS_COLOUR_GRAYTEXT));
   hoofd->Add(leeg, 0, wxEXPAND | wxALL, 10);
-  auto* opkaart = new wxCheckBox(&dlg, wxID_ANY, "Plekken op de kaart tonen");
+  auto* opkaart = new wxCheckBox(&dlg, wxID_ANY, "Plaatsen op de kaart tonen");
   opkaart->SetValue(plekken->OpKaart());
   hoofd->Add(opkaart, 0, wxLEFT | wxRIGHT | wxTOP, 10);
 
@@ -282,7 +322,7 @@ int PlekkenVenster(wxWindow* ouder, Plekken* plekken, bool kiezen, const wxStrin
   weg->Bind(wxEVT_BUTTON, [&](wxCommandEvent&) {
     int i = gekozen();
     if (i < 0) return;
-    if (wxMessageBox(U("Plek ‘") + plekken->Alle()[i].naam + U("’ verwijderen?"), "Vaarroute",
+    if (wxMessageBox(U("Plaats ‘") + plekken->Alle()[i].naam + U("’ verwijderen?"), "Vaarroute",
                      wxYES_NO | wxNO_DEFAULT | wxICON_QUESTION, &dlg) != wxYES)
       return;
     plekken->Verwijder(i);
@@ -299,6 +339,7 @@ int PlekkenVenster(wxWindow* ouder, Plekken* plekken, bool kiezen, const wxStrin
   });
   vul();
   zoek->SetFocus();
-  if (dlg.ShowModal() == wxID_OK) return gekozen();
-  return -1;
+  int uit = dlg.ShowModal() == wxID_OK ? gekozen() : -1;
+  onthoud();
+  return uit;
 }

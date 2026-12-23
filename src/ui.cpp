@@ -136,6 +136,17 @@ void TekenIcoon(wxGraphicsContext* gc, Icoon icoon, double x, double y, double m
       lijn({{12, 5}, {12, 19}}, false);
       lijn({{5, 12}, {19, 12}}, false);
       break;
+    case Icoon::ROUTE:  // twee knooppunten met een route ertussen, en een potloodje
+      p.AddCircle(x + 5.5 * s, y + 18.5 * s, 2.3 * s);
+      p.AddCircle(x + 18.5 * s, y + 7.5 * s, 2.3 * s);
+      lijn({{7.4, 17.1}, {12, 11.5}, {16.3, 8.6}}, false);
+      lijn({{3.5, 9.5}, {8.5, 4.5}, {10.5, 6.5}, {5.5, 11.5}, {3.5, 11.5}}, true);
+      break;
+    case Icoon::WIS:  // gum
+      lijn({{4, 15}, {13, 6}, {20, 13}, {14, 19}, {8, 19}}, true);
+      lijn({{8.5, 10.5}, {15.5, 17.5}}, false);
+      break;
+    case Icoon::TERUG: lijn({{15, 5}, {8, 12}, {15, 19}}, false); break;
     default: break;
   }
   gc->StrokePath(p);
@@ -414,18 +425,24 @@ void Legenda::OnKlik(wxMouseEvent& e) {
 
 RouteKaart::RouteKaart(wxWindow* ouder, const wxString& titel, const wxString& maten,
                        const std::vector<std::pair<wxColour, wxString>>& punten,
-                       const wxString& rood, std::function<void()> klik)
+                       const wxString& rood, std::function<void()> klik,
+                       std::function<void()> dubbel)
     : wxWindow(ouder, wxID_ANY),
       m_titel(titel),
       m_maten(maten),
       m_rood(rood),
       m_punten(punten),
-      m_klik(std::move(klik)) {
+      m_klik(std::move(klik)),
+      m_dubbel(std::move(dubbel)) {
   SetBackgroundStyle(wxBG_STYLE_PAINT);
   SetCursor(wxCursor(wxCURSOR_HAND));
   Bind(wxEVT_PAINT, &RouteKaart::OnPaint, this);
   Bind(wxEVT_LEFT_UP, [this](wxMouseEvent&) {
     if (m_klik) m_klik();
+  });
+  // dubbelklik: kiezen en meteen starten (na afloop, het kaartje kan verdwijnen)
+  Bind(wxEVT_LEFT_DCLICK, [this](wxMouseEvent&) {
+    if (m_dubbel) CallAfter([f = m_dubbel] { f(); });
   });
   Bind(wxEVT_ENTER_WINDOW, [this](wxMouseEvent&) {
     m_over = true;
@@ -767,6 +784,40 @@ void ObjectLijst::ScrollNaarActueel() {
       ScrollToRow(i >= 2 ? i - 2 : 0);
       return;
     }
+}
+
+// ---------------------------------------------------------------------------
+// Tekst
+
+Tekst::Tekst(wxWindow* ouder, const wxColour& kleur) : wxStaticText(ouder, wxID_ANY, "") {
+  SetForegroundColour(kleur);
+  SetMinSize(wxSize(FromDIP(40), -1));
+  Bind(wxEVT_SIZE, [this](wxSizeEvent& e) {
+    e.Skip();
+    if (e.GetSize().GetWidth() != m_breedte) CallAfter([this] { Breek(); });
+  });
+}
+
+void Tekst::Zet(const wxString& t) {
+  m_tekst = t;
+  m_breedte = -1;
+  Breek();
+}
+
+void Tekst::Breek() {
+  int w = GetSize().GetWidth();
+  if (w <= FromDIP(20)) w = GetParent() ? GetParent()->GetClientSize().GetWidth() - FromDIP(24) : 300;
+  if (w == m_breedte && GetLabel() != "") return;
+  m_breedte = w;
+  SetLabel(m_tekst);
+  Wrap(std::max(FromDIP(40), w));
+  int regels = m_tekst.IsEmpty() ? 0 : (int)GetLabel().Freq('\n') + 1;
+  int h = regels * GetCharHeight();
+  if (GetMinSize().GetHeight() != h) {
+    SetMinSize(wxSize(FromDIP(40), h));
+    if (GetParent()) GetParent()->Layout();
+  }
+  Show(!m_tekst.IsEmpty());
 }
 
 }  // namespace ui

@@ -33,7 +33,7 @@ const wxColour GEPASSEERD(200, 200, 200);
 int Categorie(const Object& o);
 wxColour KleurVan(int categorie);
 
-enum class Icoon { GEEN, SPELD, BLADWIJZER, MEER, RICHTKRUIS, GPS, SLUIT, BEWAAR, PLUS };
+enum class Icoon { GEEN, SPELD, BLADWIJZER, MEER, RICHTKRUIS, GPS, SLUIT, BEWAAR, PLUS, ROUTE, WIS, TERUG };
 
 /// Platte knop: tekst en/of icoon, met afgeronde hoeken.
 /// stijl: 0 grijs, 1 blauw (hoofdknop), 2 omlijnd blauw, 3 tekstlink, 4 veld (niet klikbaar),
@@ -95,7 +95,7 @@ class RouteKaart : public wxWindow {
 public:
   RouteKaart(wxWindow* ouder, const wxString& titel, const wxString& maten,
              const std::vector<std::pair<wxColour, wxString>>& punten, const wxString& rood,
-             std::function<void()> klik);
+             std::function<void()> klik, std::function<void()> dubbel = nullptr);
   void ZetGekozen(bool g);
 
 private:
@@ -104,8 +104,22 @@ private:
   void OnPaint(wxPaintEvent&);
   wxString m_titel, m_maten, m_rood;
   std::vector<std::pair<wxColour, wxString>> m_punten;
-  std::function<void()> m_klik;
+  std::function<void()> m_klik, m_dubbel;
   bool m_gekozen = false, m_over = false;
+};
+
+/// Tekst die zich naar de beschikbare breedte afbreekt (in plaats van het
+/// venster breder te maken dan het paneel).
+class Tekst : public wxStaticText {
+public:
+  Tekst(wxWindow* ouder, const wxColour& kleur);
+  void Zet(const wxString& t);
+  wxString Volledig() const { return m_tekst; }
+
+private:
+  void Breek();
+  wxString m_tekst;
+  int m_breedte = -1;
 };
 
 /// De lijst met objecten en sectoren in vaarvolgorde, zelf getekend.

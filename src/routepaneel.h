@@ -100,6 +100,8 @@ private:
   void BewaarReis();
   void LaadOpgeslagen(const OpgeslagenReis& r);
   void Melding(const wxString& t);
+  void Wis();
+  void StartRoute(int i);
 
   VaarroutePi* m_plugin;
   const Reis* m_reis = nullptr;
@@ -117,6 +119,8 @@ private:
 
   // kop en lijst
   wxStaticText *m_titel = nullptr, *m_sub = nullptr;
+  wxSizer* m_kop = nullptr;
+  wxWindow* m_kop_streep = nullptr;
   wxPanel* m_lijstdeel = nullptr;
   ui::SectorBalk* m_sector = nullptr;
   wxStaticText* m_redenen = nullptr;
@@ -134,8 +138,9 @@ private:
   wxPanel* m_via_paneel = nullptr;
   wxDatePickerCtrl *m_datum_van = nullptr, *m_datum_tot = nullptr;
   wxPanel* m_kies_hint = nullptr;
-  wxStaticText* m_kies_tekst = nullptr;
-  wxStaticText *m_netwerk_status = nullptr, *m_plan_melding = nullptr;
+  ui::Tekst* m_kies_tekst = nullptr;
+  ui::Tekst *m_netwerk_status = nullptr, *m_plan_melding = nullptr;
+  ui::Knop *m_reizen_knop = nullptr, *m_start = nullptr;
   wxStaticText* m_routes_kop = nullptr;
   wxSizer* m_routes_sizer = nullptr;
   std::vector<ui::RouteKaart*> m_kaarten;
