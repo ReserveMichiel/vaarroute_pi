@@ -8,7 +8,7 @@ set(OCPN_BETA_REPO "opencpn/vaarroute-beta" CACHE STRING "Default repository for
 set(OCPN_RELEASE_REPO "opencpn/vaarroute-prod" CACHE STRING "Default repository for tagged builds")
 
 set(PKG_NAME vaarroute_pi)
-set(PKG_VERSION 0.7.0) # Major.Minor.Patch
+set(PKG_VERSION 0.7.1) # Major.Minor.Patch
 set(PKG_PRERELEASE "")
 
 set(DISPLAY_NAME Vaarroute)     # Dialogs, installer artifacts, ...
@@ -43,6 +43,8 @@ set(SRC
     src/reizen.cpp
     src/ui.h
     src/ui.cpp
+    src/afsluiten.h
+    src/afsluiten.cpp
     src/lvbhb.h
     src/lvbhb.cpp
     src/ligplekvenster.h

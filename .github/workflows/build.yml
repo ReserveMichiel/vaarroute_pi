@@ -8,6 +8,22 @@ on:
   workflow_dispatch:
 
 jobs:
+  tests:
+    # tests die zonder OpenCPN draaien: zie tests/
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: OpenCPN-bibliotheken ophalen
+        run: |
+          git clone --filter=blob:none https://github.com/opencpn/opencpn-libs.git opencpn-libs
+          git -C opencpn-libs checkout d48f9d265a2477b35e4077f371585c0b6a765be5
+      - name: wxWidgets en Xvfb installeren
+        run: sudo apt-get update && sudo apt-get install -y libwxgtk3.2-dev xvfb
+      - name: Testen
+        run: |
+          make -C tests
+          xvfb-run -a tests/test_afsluiten
+
   windows:
     runs-on: windows-2022
     strategy:

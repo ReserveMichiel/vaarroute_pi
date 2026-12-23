@@ -3,3 +3,4 @@ cache/
 opencpn-libs/
 *.user
 .vs/
+tests/test_afsluiten

@@ -131,9 +131,11 @@ void LigplekVenster::WerkBij() {
 
 void LigplekVenster::Sluit() {
   if (!s_open) return;
-  s_open->Onthoud();
-  s_open->Destroy();
+  LigplekVenster* v = s_open;
   s_open = nullptr;
+  v->Onthoud();
+  v->Hide();
+  delete v;  // meteen: na het uitschakelen kan de plugin-DLL al weg zijn
 }
 
 void LigplekVenster::Vul() {
