@@ -102,7 +102,8 @@ wxString MaakNet() {
           "{\"properties\":{\"id\":112,\"parentid\":110,\"fairwaysectionid\":12,\"length\":120,"
           "\"width\":12,\"isrsid\":912}}");
   Schrijf(map, "brug",
-          Punt("Draaibrug", 200, 5.13, 52.00, 13, 920) + "," +
+          Punt("Draaibrug", 200, 5.13, 52.00, 13, 920).Left(Punt("Draaibrug", 200, 5.13, 52.00, 13, 920).length() - 2) +
+              ",\"operatingtimesid\":500}}," +
               Punt("Hoge brug", 210, 5.17, 52.00, 13, 930));
   Schrijf(map, "opening",
           "{\"type\":\"Feature\",\"geometry\":{\"type\":\"Point\",\"coordinates\":[5.13,52.00]},"
@@ -121,6 +122,17 @@ wxString MaakNet() {
               Isrs(931, "NLTST00000HOOGBR0002"));
   for (const char* leeg : {"max_afmeting", "vaarweg", "meldpunt", "vts_centrale", "vts_sector"})
     Schrijf(map, leeg, "");
+  // Draaibrug: maandag t/m zaterdag 09:00-17:00, zondag geen bediening
+  {
+    const double NUL = 946681200000.0;
+    wxFFile f(map + "/bediening.0.json", "w");
+    f.Write(wxString::Format(
+        "{\"Result\":[{\"Id\":500,\"Name\":\"Draaibrug\",\"OperatingPeriods\":[{\"Start\":\"0101\","
+        "\"End\":\"1231\",\"OperatingRules\":[{\"From\":%.0f,\"To\":%.0f,\"IsMonday\":true,"
+        "\"IsTuesday\":true,\"IsWednesday\":true,\"IsThursday\":true,\"IsFriday\":true,"
+        "\"IsSaturday\":true,\"IsSunday\":false}]}]}]}",
+        NUL + 9 * 3600000.0, NUL + 17 * 3600000.0));
+  }
   return map;
 }
 
@@ -147,14 +159,27 @@ wxString NtsObj(const char* isrs, const char* naam, const char* soort, const wxS
          "</ns2:name><ns2:type_code>" + soort + "</ns2:type_code></ns2:geo_object>" + beperkingen +
          "</ns2:object>";
 }
-wxString Bericht(int nummer, int volg, const char* onderwerp, const wxString& objecten) {
+wxString Traject(const char* naam, double lat, double lon, const wxString& beperkingen) {
+  auto graden = [](double v, char h) {
+    int g = (int)v;
+    return wxString::Format("%03d %.4f %c", g, (v - g) * 60, h);
+  };
+  return "<ns2:fairway_section><ns2:geo_object><ns2:id>NLTST00000FWY0000001</ns2:id><ns2:name>" +
+         wxString(naam) + "</ns2:name><ns2:type_code>FWY</ns2:type_code><ns2:coordinate><ns2:lat>" +
+         graden(lat, 'N') + "</ns2:lat><ns2:long>" + graden(lon, 'E') +
+         "</ns2:long></ns2:coordinate><ns2:fairway_name>Testvaart</ns2:fairway_name></ns2:geo_object>" +
+         beperkingen + "</ns2:fairway_section>";
+}
+wxString Bericht(int nummer, int volg, const char* onderwerp, const wxString& objecten,
+                 const char* geldig_van = "2027-01-01", bool met_eind = true) {
   return wxString::Format(
              "<result_message><ns2:ftm><ns2:nts_number><ns2:organisation>Test</ns2:organisation>"
              "<ns2:year>2027</ns2:year><ns2:number>%d</ns2:number><ns2:serial_number>%d</ns2:serial_number>"
              "</ns2:nts_number><ns2:subject_code>%s</ns2:subject_code>",
              nummer, volg, onderwerp) +
-         "<ns2:validity_period><ns2:date_start>2027-01-01+01:00</ns2:date_start>"
-         "<ns2:date_end>2027-01-31+01:00</ns2:date_end></ns2:validity_period>"
+         "<ns2:validity_period><ns2:date_start>" + wxString(geldig_van) + "+01:00</ns2:date_start>" +
+         (met_eind ? wxString("<ns2:date_end>2027-01-31+01:00</ns2:date_end>") : wxString()) +
+         "</ns2:validity_period>"
          "<ns2:contents>Testbericht.</ns2:contents><ns2:source>test</ns2:source>" +
          objecten + "</ns2:ftm></result_message>";
 }
@@ -314,6 +339,89 @@ int main(int argc, char** argv) {
     Controleer(Bevat(r.routes[0].redenen, "Hoge brug"), "reden: de hoge brug (bericht)");
     const ::Object* h = Zoek(r.routes[0], "Hoge brug");
     Controleer(h && h->laag == 1 && h->melding.Contains("2027/7"), "melding noemt het bericht: " + (h ? h->melding : wxString()));
+  }
+  net.ZetBerichten(nullptr);
+
+  // ---- deel 3: vaarvenster, reisperiode en bedieningstijden ----
+  // zondag 10 jan 2027: de draaibrug wordt op zondag niet bediend en er is geen omweg
+  r = net.Plan(LL{5.00, 52.00}, LL{5.20, 52.00}, s, {}, geen, "2027-01-10", "2027-01-10");
+  Controleer(r.routes.size() == 1 && !r.routes[0].Mogelijk(), "zondag: draaibrug niet bediend, route niet mogelijk");
+  if (!r.routes.empty())
+    Controleer(Bevat(r.routes[0].redenen, "Draaibrug") || (Zoek(r.routes[0], "Draaibrug") &&
+               Zoek(r.routes[0], "Draaibrug")->melding.Contains("geen bediening op 10 jan")),
+               "reden: geen bediening op 10 jan");
+  r = net.Plan(LL{5.00, 52.00}, LL{5.20, 52.00}, s, {}, geen, "2027-01-11", "2027-01-11");
+  Controleer(!r.routes.empty() && r.routes[0].Mogelijk(), "maandag: route mogelijk");
+  // drie weken: de zondagen zijn gewoon, geen melding
+  r = net.Plan(LL{5.00, 52.00}, LL{5.20, 52.00}, s, {}, geen, "2027-01-04", "2027-01-24");
+  {
+    const ::Object* d = r.routes.empty() ? nullptr : Zoek(r.routes[0], "Draaibrug");
+    Controleer(d && r.routes[0].Mogelijk() && d->laag == 0,
+               "drie weken: zondag dicht is gewoon, geen melding (" + (d ? d->melding : wxString()) + ")");
+  }
+  // vaartijd 18-22 uur: de brug is dan nooit bediend
+  Schip avond = s;
+  avond.vaar_van = 18 * 60;
+  avond.vaar_tot = 22 * 60;
+  r = net.Plan(LL{5.00, 52.00}, LL{5.20, 52.00}, avond, {}, geen, "2027-01-11", "2027-01-12");
+  Controleer(r.routes.size() == 1 && !r.routes[0].Mogelijk(), "vaartijd 18-22: brug buiten vaartijd, niet mogelijk");
+
+  NtsBerichten nacht;
+  nacht.LeesXml(Antwoord(
+      // 's nachts geen bediening: telt niet bij vaartijd 08-20
+      Bericht(10, 0, "ANNOUN",
+              NtsObj("NLTST00000DRAAIB0001", "Draaibrug", "BRI",
+                     Beperking("NOSERV", Periode("2027-01-01", "2027-01-31", "20:00", "08:00", "DAY")))) +
+      // twee hele werkdagen dicht binnen drie weken: rood
+      Bericht(11, 0, "ANNOUN",
+              NtsObj("NLTST00000SLUISK0001", "Korte sluis", "LCK",
+                     Beperking("OBSTRU", Periode("2027-01-12", "2027-01-13", nullptr, nullptr, "CON")))) +
+      // één ochtend dicht binnen drie weken: let op
+      Bericht(12, 0, "ANNOUN",
+              NtsObj("NLTST00000HOOGBR0001", "Hoge brug", "BRI",
+                     Beperking("CLEHEI", Periode("2027-01-15", "2027-01-15", "08:00", "12:00"), "250", "cm"))) +
+      // stuk vaarweg 'gestremd' sinds 2024, zonder einde (zoals 't Hooft): nooit afsluiten
+      Bericht(13, 0, "ANNOUN",
+              Traject("haven(kom) van eiland Test", 52.00, 5.15,
+                      Beperking("OBSTRU", Periode("2024-04-09", nullptr))),
+              "2024-04-09", false)));
+  nacht.Opschonen();
+  net.ZetBerichten(&nacht);
+  r = net.Plan(LL{5.00, 52.00}, LL{5.20, 52.00}, s, {}, geen, "2027-01-04", "2027-01-24");
+  Controleer(!r.routes.empty() && r.routes[0].Mogelijk(), "stuk vaarweg 'gestremd' (oud, zonder einde) sluit niet af");
+  if (!r.routes.empty()) {
+    const Route& ro = r.routes[0];
+    const ::Object* d = Zoek(ro, "Draaibrug");
+    bool nachtregel = false;
+    if (d)
+      for (const auto& n : d->nts) nachtregel |= n.nummer == "2027/10";
+    Controleer(!nachtregel, "'s nachts geen bediening telt niet (buiten vaartijd)");
+    const ::Object* g = Zoek(ro, "Korte sluis");
+    Controleer(g && g->laag == 1 && g->NtsErnst() == 2, "twee dagen dicht binnen drie weken: actie (rood)" + (g ? wxString::Format(" laag=%d ernst=%d ", g->laag, g->NtsErnst()) + g->melding : wxString(" niet op de route")));
+    const ::Object* h = Zoek(ro, "Hoge brug");
+    int e = -1;
+    if (h)
+      for (const auto& n : h->nts)
+        if (n.nummer == "2027/12") e = n.ernst;
+    Controleer(e == 1, wxString::Format("een ochtend te laag binnen drie weken: let op (%d)", e));
+    const ::Object* t = nullptr;
+    for (const auto& o : ro.objecten)
+      if (o.naam.Contains("eiland Test")) t = &o;
+    Controleer(t && t->NtsErnst() == 1, "oud bericht zonder einde: let op, geen actie");
+  }
+  // zelfde stuk vaarweg, wel recent en de hele reis: actie, maar niet afsluiten
+  NtsBerichten vers;
+  vers.LeesXml(Antwoord(Bericht(14, 0, "ANNOUN",
+                                Traject("Testvaart km 3", 52.00, 5.15,
+                                        Beperking("OBSTRU", Periode("2027-01-01", "2027-01-31", nullptr, nullptr, "CON"))))));
+  net.ZetBerichten(&vers);
+  r = net.Plan(LL{5.00, 52.00}, LL{5.20, 52.00}, s, {}, geen, "2027-01-11", "2027-01-11");
+  Controleer(!r.routes.empty() && r.routes[0].Mogelijk(), "stuk vaarweg gestremd: route blijft, niet afgesloten");
+  if (!r.routes.empty()) {
+    const ::Object* t = nullptr;
+    for (const auto& o : r.routes[0].objecten)
+      if (o.naam.Contains("Testvaart km 3")) t = &o;
+    Controleer(t && t->laag == 1 && t->NtsErnst() == 2, "stuk vaarweg gestremd: actie (rood) om zelf te beoordelen");
   }
   net.ZetBerichten(nullptr);
 

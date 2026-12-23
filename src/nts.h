@@ -75,7 +75,14 @@ private:
 
 /// Hoeveel van de reis (van eerste tot en met laatste dag) valt onder de
 /// beperking: 0 = niets, 1 = een deel, 2 = de hele reis (ook 's nachts).
-int NtsDekking(const NtsBeperking& b, const wxDateTime& eerste, const wxDateTime& laatste);
+/// Langste reeks dagen waarop het hele vaarvenster dicht is.
+struct NtsDicht {
+  wxDateTime van, tot;
+  int dagen = 0;
+};
+/// Alleen het vaarvenster (minuten na middernacht) telt; 's nachts dicht is geen bezwaar.
+int NtsDekking(const NtsBeperking& b, const wxDateTime& eerste, const wxDateTime& laatste,
+               int vaar_van = 0, int vaar_tot = 1440, NtsDicht* dicht = nullptr);
 
 /// "wo 24 dec 07:00 – do 25 dec 16:00", "15 – 19 feb, dagelijks 20:00–06:00".
 wxString NtsWanneer(const NtsBeperking& b);

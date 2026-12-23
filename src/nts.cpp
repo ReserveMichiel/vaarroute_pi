@@ -295,17 +295,42 @@ std::vector<std::pair<const NtsBericht*, const NtsObject*>> NtsBerichten::Trajec
 
 // ---------------------------------------------------------------------------
 
-int NtsDekking(const NtsBeperking& b, const wxDateTime& eerste, const wxDateTime& laatste) {
+int NtsDekking(const NtsBeperking& b, const wxDateTime& eerste, const wxDateTime& laatste,
+               int vaar_van, int vaar_tot, NtsDicht* dicht) {
+  if (dicht) *dicht = NtsDicht();
   if (!eerste.IsValid() || !laatste.IsValid()) return 0;
+  int vv = std::max(0, std::min(1440, vaar_van)), vt = std::max(0, std::min(1440, vaar_tot));
+  if (vt <= vv) {
+    vv = 0;
+    vt = 1440;
+  }
   bool iets = false, alles = true;
+  wxDateTime reeks_van;
+  int reeks = 0;
+  auto sluit = [&]() {
+    if (dicht && reeks > dicht->dagen) {
+      dicht->dagen = reeks;
+      dicht->van = reeks_van;
+      dicht->tot = reeks_van + wxDateSpan::Days(reeks - 1);
+    }
+    reeks = 0;
+  };
   wxDateTime d = eerste.GetDateOnly();
   for (int n = 0; n < 400 && !d.IsLaterThan(laatste.GetDateOnly()); n++, d += wxDateSpan::Day()) {
     std::vector<bool> m(1440, false);
     for (const auto& p : b.perioden) Dek(p, d, &m);
-    int bezet = (int)std::count(m.begin(), m.end(), true);
+    // alleen het vaarvenster telt
+    int bezet = (int)std::count(m.begin() + vv, m.begin() + vt, true);
     if (bezet > 0) iets = true;
-    if (bezet < 1440) alles = false;
+    if (bezet < vt - vv) {
+      alles = false;
+      sluit();
+    } else {  // de hele vaardag dicht
+      if (reeks == 0) reeks_van = d;
+      reeks++;
+    }
   }
+  sluit();
   if (!iets) return 0;
   return alles ? 2 : 1;
 }

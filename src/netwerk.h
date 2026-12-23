@@ -31,6 +31,9 @@ struct Schip {
   double kruiphoogte = 3.25;
   double marge_hoogte = 0.10, marge_breedte = 0.20;
   double kruissnelheid = 6.0;  // knopen
+  /// Vaarvenster: tussen deze tijden wordt gevaren (minuten na middernacht).
+  /// Wat alleen daarbuiten dicht is, telt niet mee.
+  int vaar_van = 8 * 60, vaar_tot = 20 * 60;
 
   /// De laagste hoogte die het schip kan aannemen: daarmee wordt gerekend.
   double Laagst() const { return kruiphoogte > 0 ? std::min(kruiphoogte, hoogte) : hoogte; }
@@ -129,7 +132,9 @@ public:
   std::vector<Gevonden> Routes(const LL& van, const LL& naar, const Schip& s,
                                const std::vector<LL>& via, const wxArrayString& via_vaarweg,
                                int n = 3, bool filter = true,
-                               const std::map<long, std::vector<Punt>>* blok = nullptr) const;
+                               const std::map<long, std::vector<Punt>>* blok = nullptr,
+                               const wxDateTime* eerste = nullptr,
+                               const wxDateTime* laatste = nullptr) const;
 
   /// Scheepvaartberichten die bij het plannen worden meegenomen (of geen).
   void ZetBerichten(const NtsBerichten* nts) { m_nts = nts; }
@@ -165,7 +170,30 @@ private:
                     const wxDateTime& laatste) const;
   std::vector<Sector> SectorenLangs(const std::vector<LL>& lijn) const;
   void ObjectKaart(const Punt& p, Object* o) const;
-  void Bediening(const Punt& p, const wxString& start, const wxString& eind, Object* o) const;
+  void Bediening(const Punt& p, const wxString& start, const wxString& eind, const Schip& s,
+                 Object* o) const;
+  /// Bediening van een object in de reisperiode, binnen het vaarvenster.
+  struct BedienDag {
+    wxDateTime d;
+    wxString tekst;
+    int periode;
+    bool feest, open;
+  };
+  struct BedienStand {
+    bool gevonden = false;
+    std::vector<BedienDag> dagen;
+    int geen = 0;               // dagen zonder bediening binnen het vaarvenster
+    wxDateTime dicht_van, dicht_tot;  // langste reeks dichte dagen (niet alleen weekend)
+    int dicht_dagen = 0;
+    std::set<wxString> codes;
+    wxString notes, tel;
+    bool sterk = false, vraagt = false, aanvragen = false, buiten = false, geen_tijden = false;
+    bool regime_note = false;
+    /// Nergens in de periode bediend en ook niet aan te vragen: dicht.
+    bool Dicht() const;
+  };
+  BedienStand Bedienstand(const Punt& p, const wxDateTime& a, const wxDateTime& b,
+                          const Schip& s) const;
   /// Bedientijden op één dag: leeg = geen bediening; false = regime onbekend.
   bool OpDag(const Regime& r, const wxDateTime& dag, std::vector<Bedienregel>* tijden,
              wxString* periode_note, int* periode = nullptr) const;

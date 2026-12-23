@@ -354,7 +354,7 @@ void RoutePaneel::BouwPlandeel(wxSizer* hoofd) {
   s->Add(m_routes_kop, 0, wxLEFT | wxRIGHT | wxTOP, FromDIP(12));
   m_routes_sizer = new wxBoxSizer(wxVERTICAL);
   s->Add(m_routes_sizer, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, FromDIP(12));
-  m_afgevallen = new ui::Tekst(p, ui::GRIJS);
+  m_afgevallen = new ui::Tekst(p, ui::ROOD_TEKST);  // een route valt af: opvallen
   s->Add(m_afgevallen, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, FromDIP(12));
   m_start = new ui::Knop(p, ID_START, "Start route A", ui::Icoon::GEEN, 1);
   m_start->SetMinSize(wxSize(FromDIP(60), FromDIP(40)));
@@ -698,8 +698,11 @@ void RoutePaneel::ToonSchip() {
   if (s.KanStrijken()) h += "/" + Getal(s.Laagst(), 2);
   m_schip_label->SetLabel(s.naam + U(" · ") + Getal(s.lengte, 2) + maal + Getal(s.breedte, 2) +
                           maal + h + U(" m · ") + Snelheid(s.kruissnelheid));
-  m_schip_label->SetToolTip(s.KanStrijken() ? U("Lengte × breedte × hoogte/kruiphoogte")
-                                            : U("Lengte × breedte × hoogte"));
+  m_schip_label->SetToolTip(
+      (s.KanStrijken() ? U("Lengte × breedte × hoogte/kruiphoogte")
+                       : U("Lengte × breedte × hoogte")) +
+      wxString::Format(U("\nVaartijd %02d:%02d–%02d:%02d"), s.vaar_van / 60, s.vaar_van % 60,
+                       s.vaar_tot / 60, s.vaar_tot % 60));
 }
 
 // Menu achter de drie puntjes.

@@ -345,6 +345,12 @@ void VaarroutePi::LeesSchip() {
   c->Read("Diepgang", &m_schip.diepgang, m_schip.diepgang);
   c->Read("Kruiphoogte", &m_schip.kruiphoogte, m_schip.kruiphoogte);
   c->Read("Kruissnelheid", &m_schip.kruissnelheid, m_schip.kruissnelheid);
+  c->Read("VaartVan", &m_schip.vaar_van, m_schip.vaar_van);
+  c->Read("VaartTot", &m_schip.vaar_tot, m_schip.vaar_tot);
+  if (m_schip.vaar_van < 0 || m_schip.vaar_tot > 24 * 60 || m_schip.vaar_tot <= m_schip.vaar_van) {
+    m_schip.vaar_van = 8 * 60;
+    m_schip.vaar_tot = 20 * 60;
+  }
 }
 
 void VaarroutePi::BewaarSchip() {
@@ -358,6 +364,8 @@ void VaarroutePi::BewaarSchip() {
   c->Write("Diepgang", m_schip.diepgang);
   c->Write("Kruiphoogte", m_schip.kruiphoogte);
   c->Write("Kruissnelheid", m_schip.kruissnelheid);
+  c->Write("VaartVan", m_schip.vaar_van);
+  c->Write("VaartTot", m_schip.vaar_tot);
   c->DeleteEntry("Vergunningen");
   c->Flush();
 }
@@ -390,13 +398,25 @@ void VaarroutePi::BewerkSchip() {
     v.ctrl = new wxTextCtrl(&dlg, wxID_ANY, v.waarde);
     g->Add(v.ctrl, 1, wxEXPAND);
   }
+  // vaarvenster: tussen welke tijden er gevaren wordt
+  auto klok = [](int m) { return wxString::Format("%02d:%02d", m / 60, m % 60); };
+  g->Add(new wxStaticText(&dlg, wxID_ANY, "Vaartijd"), 0, wxALIGN_CENTER_VERTICAL);
+  auto* tijden = new wxBoxSizer(wxHORIZONTAL);
+  auto* vaar_van = new wxTextCtrl(&dlg, wxID_ANY, klok(m_schip.vaar_van));
+  auto* vaar_tot = new wxTextCtrl(&dlg, wxID_ANY, klok(m_schip.vaar_tot));
+  tijden->Add(vaar_van, 1);
+  tijden->Add(new wxStaticText(&dlg, wxID_ANY, U(" tot ")), 0, wxALIGN_CENTER_VERTICAL);
+  tijden->Add(vaar_tot, 1);
+  g->Add(tijden, 1, wxEXPAND);
   auto* hoofd = new wxBoxSizer(wxVERTICAL);
   hoofd->Add(g, 1, wxEXPAND | wxALL, 12);
   auto* uitleg = new wxStaticText(
       &dlg, wxID_ANY,
       U("Hoogte: zoals je normaal vaart (bijv. met staande mast).\n"
         "Kruiphoogte: met alles gestreken (mast, tent, bimini); leeg als je niets kunt strijken.\n"
-        "De planner rekent met de laagste van de twee en meldt waar je op kruiphoogte moet."));
+        "De planner rekent met de laagste van de twee en meldt waar je op kruiphoogte moet.\n"
+        "Vaartijd: tussen welke tijden je vaart (bijv. 08:00 tot 17:00 in de winter). Wat alleen\n"
+        "daarbuiten dicht is, telt niet mee."));
   uitleg->SetForegroundColour(wxSystemSettings::GetColour(wxSYS_COLOUR_GRAYTEXT));
   hoofd->Add(uitleg, 0, wxLEFT | wxRIGHT, 12);
   hoofd->Add(dlg.CreateStdDialogButtonSizer(wxOK | wxCANCEL), 0, wxEXPAND | wxALL, 12);
@@ -417,6 +437,25 @@ void VaarroutePi::BewerkSchip() {
   m_schip.diepgang = lees(velden[5].ctrl, m_schip.diepgang);
   double kn = fromUsrSpeed_Plugin(lees(velden[6].ctrl, toUsrSpeed_Plugin(m_schip.kruissnelheid, -1)), -1);
   if (kn > 0) m_schip.kruissnelheid = kn;
+  auto minuten = [](wxString t, int standaard) {  // "8", "8:30", "08.30", "830"
+    t = t.Strip(wxString::both);
+    t.Replace(".", ":");
+    long u = -1, m = 0;
+    if (t.Contains(":")) {
+      if (!t.BeforeFirst(':').ToLong(&u) || !t.AfterFirst(':').ToLong(&m)) return standaard;
+    } else if (t.ToLong(&u) && u > 24) {
+      m = u % 100;
+      u /= 100;
+    }
+    if (u < 0 || u > 24 || m < 0 || m > 59 || u * 60 + m > 24 * 60) return standaard;
+    return (int)(u * 60 + m);
+  };
+  int vv = minuten(vaar_van->GetValue(), m_schip.vaar_van);
+  int vt = minuten(vaar_tot->GetValue(), m_schip.vaar_tot);
+  if (vt > vv) {
+    m_schip.vaar_van = vv;
+    m_schip.vaar_tot = vt;
+  }
   BewaarSchip();
   if (m_paneel) m_paneel->ToonSchip();
 }

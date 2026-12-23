@@ -853,7 +853,9 @@ long Netwerk::ViaKnoop(long a, const wxString& naam, const std::set<long>& toege
 std::vector<Gevonden> Netwerk::Routes(const LL& van, const LL& naar, const Schip& s,
                                       const std::vector<LL>& via,
                                       const wxArrayString& via_vaarweg, int n, bool filter,
-                                      const std::map<long, std::vector<Punt>>* blok) const {
+                                      const std::map<long, std::vector<Punt>>* blok,
+                                      const wxDateTime* eerste, const wxDateTime* laatste) const {
+  std::map<const Kunstwerk*, bool> dicht;  // geen bediening in de hele reisperiode
   // beoordeling van alle vakken voor dit schip
   std::unordered_map<long, std::pair<bool, std::vector<Punt>>> oordeel;
   std::unordered_map<long, double> extra;
@@ -861,6 +863,19 @@ std::vector<Gevonden> Netwerk::Routes(const LL& van, const LL& naar, const Schip
   for (const auto& kv : m_vak) {
     auto& o = oordeel[kv.first];
     Beoordeel(kv.second, s, &o.first, &o.second);
+    if (eerste && laatste)
+      for (auto& q : o.second) {
+        if (!q.object || (q.status != Punt::MOET_OPEN && q.soort != Punt::SLUIS)) continue;
+        auto d = dicht.find(q.object);
+        if (d == dicht.end())
+          d = dicht.insert({q.object, Bedienstand(q, *eerste, *laatste, s).Dicht()}).first;
+        if (!d->second) continue;
+        o.first = false;
+        q.status = Punt::BLOKKEERT;
+        q.reden = eerste->IsSameDate(*laatste)
+                      ? U("geen bediening op ") + KorteDatum(*eerste)
+                      : U("geen bediening in de reisperiode");
+      }
     if (blok) {  // de hele reisperiode dicht volgens een scheepvaartbericht
       auto b = blok->find(kv.first);
       if (b != blok->end()) {
@@ -1119,29 +1134,31 @@ bool Netwerk::OpDag(const Regime& r, const wxDateTime& dag, std::vector<Bedienre
   return true;
 }
 
-void Netwerk::Bediening(const Punt& p, const wxString& start, const wxString& eind,
-                        Object* o) const {
-  if (!p.object || !p.object->bediening) return;
+Netwerk::BedienStand Netwerk::Bedienstand(const Punt& p, const wxDateTime& a0,
+                                          const wxDateTime& b0, const Schip& s) const {
+  BedienStand st;
+  if (!p.object || !p.object->bediening) return st;
   auto it = m_regimes.find(p.object->bediening);
-  if (it == m_regimes.end()) return;
+  if (it == m_regimes.end()) return st;
   const Regime& r = it->second;
-
-  wxDateTime a, b;
-  if (!a.ParseISODate(start)) a = wxDateTime::Today();
-  if (!b.ParseISODate(eind) || b < a) b = a;
+  st.gevonden = true;
+  wxDateTime a = a0.IsValid() ? a0 : wxDateTime::Today(), b = b0.IsValid() ? b0 : a;
+  if (b < a) b = a;
   if ((b - a).GetDays() > 92) b = a + wxDateSpan::Days(92);
+  const int vv = s.vaar_van, vt = s.vaar_tot > s.vaar_van ? s.vaar_tot : 24 * 60;
 
-  // tekst per dag
-  struct Dag {
-    wxDateTime d;
-    wxString tekst;
-    int periode;
-    bool feest;
+  wxDateTime reeks_van;
+  int reeks = 0;
+  bool reeks_werkdag = false;  // zit er een werkdag in de reeks (dus niet alleen weekend)?
+  auto sluit = [&]() {
+    if (reeks >= 2 && reeks_werkdag && reeks > st.dicht_dagen) {
+      st.dicht_dagen = reeks;
+      st.dicht_van = reeks_van;
+      st.dicht_tot = reeks_van + wxDateSpan::Days(reeks - 1);
+    }
+    reeks = 0;
+    reeks_werkdag = false;
   };
-  std::vector<Dag> dagen;
-  std::set<wxString> codes;
-  wxString notes;
-  int geen = 0;
   for (wxDateTime d = a; d <= b; d += wxDateSpan::Day()) {
     std::vector<Bedienregel> t;
     wxString pn;
@@ -1149,19 +1166,21 @@ void Netwerk::Bediening(const Punt& p, const wxString& start, const wxString& ei
     OpDag(r, d, &t, &pn, &per);
     pn.Replace("\n", " ");
     pn = pn.Strip(wxString::both);
-    if (!pn.IsEmpty() && !notes.Contains(pn)) notes += " " + pn;
+    if (!pn.IsEmpty() && !st.notes.Contains(pn)) st.notes += " " + pn;
     wxString tekst;
+    bool open = false;
     for (const auto& rg : t) {
       if (!tekst.IsEmpty()) tekst += ", ";
       tekst += rg.van == 0 && rg.tot >= 24 * 60 ? wxString("hele dag")
                                                 : Klok(rg.van) + U("–") + Klok(rg.tot);
       wxString c = CodeTekst(rg.code);
       if (!c.IsEmpty()) tekst += " (" + c + ")";
-      codes.insert(rg.code);
+      st.codes.insert(rg.code);
+      // bediening die (deels) binnen het vaarvenster valt
+      if (rg.code != "GEEN" && rg.van < vt && rg.tot > vv) open = true;
     }
     if (t.empty()) {
       tekst = "geen bediening";
-      geen++;
       // eerste zin van de toelichting, bijv. "Alleen bediening voor vergunninghouders."
       wxString zin = pn;
       for (size_t k = 0; k + 1 < zin.length(); k++) {  // tot de eerste ". " (niet na "tel")
@@ -1172,9 +1191,64 @@ void Netwerk::Bediening(const Punt& p, const wxString& start, const wxString& ei
       }
       if (zin.EndsWith(".")) zin.RemoveLast();
       if (!zin.IsEmpty() && zin.length() <= 120) tekst += U(" – ") + zin;
+    } else if (!open) {
+      tekst += U(" (buiten vaartijd)");
     }
-    dagen.push_back({d, tekst, per, IsFeestdag(d)});
+    if (!open) {
+      st.geen++;
+      if (reeks == 0) reeks_van = d;
+      reeks++;
+      if (Weekdag(d) < 5 && !IsFeestdag(d)) reeks_werkdag = true;
+      if (IsFeestdag(d)) reeks_werkdag = true;  // feestdagen tellen wel als afwijkend
+    } else {
+      sluit();
+    }
+    st.dagen.push_back({d, tekst, per, IsFeestdag(d), open});
   }
+  sluit();
+
+  // moet er gebeld of aangevraagd worden?
+  // Sterk: aanmeldtermijn, code 'vooraf aanvragen'/'op afroep', of 'afroep'/'van tevoren'.
+  // Anders alleen als de toelichting om aanvragen vraagt én er een nummer in staat
+  // (aanmelden via de marifoon of 'buiten bedientijden op aanvraag' is gewone bediening).
+  wxString tekst_regime = r.note + " " + st.notes;
+  wxString alles = (r.naam + " " + tekst_regime + " " + p.object->note).Lower();
+  st.sterk = r.aanmelden > 0 || st.codes.count("BVAF") || st.codes.count("BERP");
+  for (const char* k : {"afroep", "tevoren", "te voren"})
+    if (alles.Contains(k)) st.sterk = true;
+  st.tel = Telefoonnummer(tekst_regime);
+  for (const char* k : {"aanvraag", "aanvragen", "aanmelding", "aanmelden", "op verzoek"})
+    if (tekst_regime.Lower().Contains(k)) st.vraagt = true;
+  st.aanvragen = st.sterk || (st.vraagt && !st.tel.IsEmpty());
+  st.buiten = BuitenGebruik(alles);
+  st.geen_tijden = alles.Contains("geen bedientijden beschikbaar");
+  if (st.tel.IsEmpty()) st.tel = p.object->telefoon;
+  st.regime_note = !r.note.IsEmpty();
+  return st;
+}
+
+bool Netwerk::BedienStand::Dicht() const {
+  if (!gevonden || dagen.empty() || geen < (int)dagen.size()) return false;
+  if (buiten) return true;
+  // op aanvraag of met een nummer om te bellen: niet dicht, wel actie (zie Bediening)
+  return !(aanvragen || vraagt || ((!tel.IsEmpty() || regime_note) && !geen_tijden));
+}
+
+void Netwerk::Bediening(const Punt& p, const wxString& start, const wxString& eind,
+                        const Schip& s, Object* o) const {
+  if (!p.object || !p.object->bediening) return;
+  auto it = m_regimes.find(p.object->bediening);
+  if (it == m_regimes.end()) return;
+  const Regime& r = it->second;
+
+  wxDateTime a, b;
+  if (!a.ParseISODate(start)) a = wxDateTime::Today();
+  if (!b.ParseISODate(eind) || b < a) b = a;
+  BedienStand st = Bedienstand(p, a, b, s);
+  const auto& dagen = st.dagen;
+  const std::set<wxString>& codes = st.codes;
+  const wxString& notes = st.notes;
+  const int geen = st.geen;
   const int n = (int)dagen.size();
 
   // Bedieningstijden per periode van het jaar, de dagen onder elkaar.
@@ -1332,23 +1406,10 @@ void Netwerk::Bediening(const Punt& p, const wxString& start, const wxString& ei
     for (const auto& u : bl.uitz) o->wanneer.Add(u);
   }
 
-  // moet er gebeld of aangevraagd worden?
-  // Sterk: aanmeldtermijn, code 'vooraf aanvragen'/'op afroep', of 'afroep'/'van tevoren'.
-  // Anders alleen als de toelichting om aanvragen vraagt én er een nummer in staat
-  // (aanmelden via de marifoon of 'buiten bedientijden op aanvraag' is gewone bediening).
   wxString tekst_regime = r.note + " " + notes;
-  wxString alles = (r.naam + " " + tekst_regime + " " + p.object->note).Lower();
-  bool sterk = r.aanmelden > 0 || codes.count("BVAF") || codes.count("BERP");
-  for (const char* k : {"afroep", "tevoren", "te voren"})
-    if (alles.Contains(k)) sterk = true;
-  wxString tel = Telefoonnummer(tekst_regime);
-  bool vraagt = false;
-  for (const char* k : {"aanvraag", "aanvragen", "aanmelding", "aanmelden", "op verzoek"})
-    if (tekst_regime.Lower().Contains(k)) vraagt = true;
-  bool aanvragen = sterk || (vraagt && !tel.IsEmpty());
-  bool buiten = BuitenGebruik(alles);
-  bool geen_tijden = alles.Contains("geen bedientijden beschikbaar");
-  if (tel.IsEmpty()) tel = p.object->telefoon;
+  bool aanvragen = st.aanvragen, vraagt = st.vraagt, buiten = st.buiten;
+  bool geen_tijden = st.geen_tijden;
+  wxString tel = st.tel;
 
   wxString wat;
   int laag = 0;
@@ -1365,7 +1426,12 @@ void Netwerk::Bediening(const Punt& p, const wxString& start, const wxString& ei
     wat = U("Bediening op aanvraag – bellen");
     laag = 1;
     bellen = true;
-  } else if (geen > 0 && !vraagt) {
+  } else if (st.dicht_dagen >= 2 && !vraagt) {
+    // meer dan een weekend achter elkaar dicht: daar kun je vast komen te liggen
+    wat = U("Geen bediening ") + Reeks(st.dicht_van, st.dicht_tot);
+    laag = 1;
+  } else if (geen > 0 && !vraagt && n <= 3) {
+    // korte reis: dat het een dag dicht is, is het melden waard
     wat = U("Niet elke dag bediend");
     laag = 2;
   }
@@ -1432,24 +1498,39 @@ Reis Netwerk::Plan(const LL& van, const LL& naar, const Schip& s, const std::vec
   if (!laatste.ParseISODate(eind)) laatste = eerste;
   std::map<long, std::vector<Punt>> blok = NtsBlokkades(s, eerste, laatste);
 
-  std::vector<Gevonden> alle = Routes(van, naar, s, via, via_vaarweg, 3, true, &blok);
+  std::vector<Gevonden> alle = Routes(van, naar, s, via, via_vaarweg, 3, true, &blok, &eerste, &laatste);
   // Geen enkele route past: dan de kortste tonen, met wat er blokkeert.
-  if (alle.empty()) alle = Routes(van, naar, s, via, via_vaarweg, 1, false, &blok);
-  // valt de beste route zonder berichten af door een stremming? Dat uitleggen.
-  if (!blok.empty()) {
+  if (alle.empty()) alle = Routes(van, naar, s, via, via_vaarweg, 1, false, &blok, &eerste, &laatste);
+  // valt de beste route af door een stremming of door geen bediening? Dat uitleggen.
+  {
     std::vector<Gevonden> zonder = Routes(van, naar, s, via, via_vaarweg, 1, true);
     std::set<long> gekozen;
     for (const auto& g : alle) gekozen.insert(g.vakken.begin(), g.vakken.end());
     if (!zonder.empty()) {
       std::set<wxString> gemeld;
       for (long vid : zonder[0].vakken) {
+        if (gekozen.count(vid)) continue;
+        std::vector<Punt> waarom;
         auto b = blok.find(vid);
-        if (b == blok.end() || gekozen.count(vid)) continue;
-        for (const auto& p : b->second) {
+        if (b != blok.end()) waarom = b->second;
+        auto v = m_vak.find(vid);
+        if (v != m_vak.end()) {  // geen bediening in de reisperiode
+          bool ok = true;
+          std::vector<Punt> pt;
+          Beoordeel(v->second, s, &ok, &pt);
+          for (auto& q : pt)
+            if (q.object && (q.status == Punt::MOET_OPEN || q.soort == Punt::SLUIS) &&
+                Bedienstand(q, eerste, laatste, s).Dicht()) {
+              q.reden = eerste.IsSameDate(laatste) ? U("geen bediening op ") + KorteDatum(eerste)
+                                                   : U("geen bediening in de reisperiode");
+              waarom.push_back(q);
+            }
+        }
+        for (const auto& p : waarom) {
           if (!gemeld.insert(p.naam).second) continue;
           wxString vw = Vaarwegnaam(vid);
           reis.afgevallen.Add(U("Een route ") + (vw == "vaarweg" ? wxString() : U("over ") + vw + " ") +
-                              U("valt af: ") + p.naam + " " + p.reden + ".");
+                              U("valt af: ") + p.naam + ", " + p.reden + ".");
         }
       }
     }
@@ -1554,7 +1635,7 @@ Reis Netwerk::Plan(const LL& van, const LL& naar, const Schip& s, const std::vec
         o.melding = "doorvaarthoogte onbekend";
       }
       ObjectKaart(p, &o);
-      if (p.status == Punt::MOET_OPEN || p.soort == Punt::SLUIS) Bediening(p, start, eind, &o);
+      if (p.status == Punt::MOET_OPEN || p.soort == Punt::SLUIS) Bediening(p, start, eind, s, &o);
       NtsBijObject(p, &o, &r, s, eerste, laatste);
       r.objecten.push_back(o);
     }
@@ -1602,8 +1683,11 @@ wxString Schoon(wxString t) {
 }
 
 /// Wat een beperking voor dit schip betekent.
+/// Wat een beperking voor dit schip betekent. dekking: 0/1/2 (zie NtsDekking),
+/// dicht: langste reeks hele vaardagen dicht, dagen: lengte van de reisperiode.
 NtsRegel Oordeel(const NtsBericht& b, const NtsObject& obj, const NtsBeperking& l, const Schip& s,
-                 bool moet_open, bool sluis, int dekking) {
+                 bool moet_open, bool sluis, int dekking, const NtsDicht& dicht = NtsDicht(),
+                 int dagen = 1) {
   NtsRegel r;
   r.nummer = b.nummer;
   r.wanneer = NtsWanneer(l);
@@ -1672,9 +1756,17 @@ NtsRegel Oordeel(const NtsBericht& b, const NtsObject& obj, const NtsBeperking& 
     for (const auto& n : N)
       if (c == n.first) t = U(n.second);
   }
+  // oud bericht zonder einddatum (meer dan een jaar): alleen 'let op'
+  bool oud = b.van.IsValid() && !b.tot.IsValid() && (wxDateTime::Today() - b.van).GetDays() > 365;
   if (blokkeert) {
-    ernst = dekking >= 2 ? 3 : 2;
-    r.stremming = true;
+    if (dekking >= 2)
+      ernst = obj.traject ? 2 : 3;  // stuk vaarweg: ligging onzeker, dus nooit zelf afsluiten
+    else if (dicht.dagen >= 2)
+      ernst = 2;  // twee of meer hele vaardagen dicht: daar kun je vast komen te liggen
+    else
+      ernst = dagen <= 2 ? 2 : 1;  // korte reis: telt; lange reis: even wachten
+    if (oud) ernst = std::min(ernst, 1);
+    r.stremming = ernst >= 2;
   }
   r.ernst = ernst;
   r.tekst = t + (r.wanneer.IsEmpty() ? wxString() : U(" · ") + r.wanneer);
@@ -1704,7 +1796,7 @@ std::map<long, std::vector<Punt>> Netwerk::NtsBlokkades(const Schip& s, const wx
   for (const auto& b : m_nts->Alle())
     for (const auto& obj : b.objecten)
       for (const auto& l : obj.beperkingen) {
-        if (NtsDekking(l, eerste, laatste) < 2) continue;
+        if (NtsDekking(l, eerste, laatste, s.vaar_van, s.vaar_tot) < 2) continue;
         // kan dit het hele object dichtzetten? ('geen bediening': zie Routes)
         NtsRegel r = Oordeel(b, obj, l, s, true, true, 2);
         if (r.ernst < 3) continue;
@@ -1743,6 +1835,7 @@ std::map<long, std::vector<Punt>> Netwerk::NtsBlokkades(const Schip& s, const wx
 void Netwerk::NtsBijObject(const Punt& p, Object* o, Route* r, const Schip& s,
                            const wxDateTime& eerste, const wxDateTime& laatste) const {
   if (!m_nts) return;
+  const int dagen = (int)(laatste.GetDateOnly() - eerste.GetDateOnly()).GetDays() + 1;
   std::set<wxString> codes;
   auto voeg = [&](long isrs) {
     wxString c = IsrsCode(isrs);
@@ -1758,10 +1851,11 @@ void Netwerk::NtsBijObject(const Punt& p, Object* o, Route* r, const Schip& s,
   for (const auto& code : codes)
     for (const auto& [b, obj] : m_nts->Voor(code))
       for (const auto& l : obj->beperkingen) {
-        int dekking = NtsDekking(l, eerste, laatste);
+        NtsDicht dicht;
+        int dekking = NtsDekking(l, eerste, laatste, s.vaar_van, s.vaar_tot, &dicht);
         if (dekking == 0) continue;
         if (!gezien.insert({b->nummer, l.code}).second) continue;
-        NtsRegel regel = Oordeel(*b, *obj, l, s, moet_open, sluis, dekking);
+        NtsRegel regel = Oordeel(*b, *obj, l, s, moet_open, sluis, dekking, dicht, dagen);
         o->nts.push_back(regel);
         if (l.code == "DELAY" && l.waarde > 0 && l.eenheid == "h") uur = std::max(uur, l.waarde);
       }
@@ -1785,6 +1879,7 @@ void Netwerk::NtsBijObject(const Punt& p, Object* o, Route* r, const Schip& s,
 void Netwerk::NtsTrajecten(Route* r, const Schip& s, const wxDateTime& eerste,
                            const wxDateTime& laatste) const {
   if (!m_nts || r->lijn.size() < 2) return;
+  const int dagen = (int)(laatste.GetDateOnly() - eerste.GetDateOnly()).GetDays() + 1;
   bool toegevoegd = false;
   std::map<wxString, size_t> per_bericht;  // één regel per bericht
   for (const auto& [b, obj] : m_nts->Trajecten()) {
@@ -1810,9 +1905,10 @@ void Netwerk::NtsTrajecten(Route* r, const Schip& s, const wxDateTime& eerste,
       o.naam = obj->vaarweg + (obj->naam.IsEmpty() ? wxString() : U(" · ") + obj->naam);
     std::set<wxString> gezien;
     for (const auto& l : obj->beperkingen) {
-      int dekking = NtsDekking(l, eerste, laatste);
+      NtsDicht dicht;
+      int dekking = NtsDekking(l, eerste, laatste, s.vaar_van, s.vaar_tot, &dicht);
       if (dekking == 0 || !gezien.insert(l.code).second) continue;
-      NtsRegel regel = Oordeel(*b, *obj, l, s, false, false, dekking);
+      NtsRegel regel = Oordeel(*b, *obj, l, s, false, false, dekking, dicht, dagen);
       if (regel.ernst >= 1) o.nts.push_back(regel);  // alleen-informatie: geen eigen regel
     }
     if (o.nts.empty()) continue;
@@ -1832,7 +1928,7 @@ void Netwerk::NtsTrajecten(Route* r, const Schip& s, const wxDateTime& eerste,
     o.melding = o.nts.front().tekst;
     if (o.nts.front().stremming && o.nts.front().ernst == 2) r->stremmingen++;
     for (const auto& l : obj->beperkingen)
-      if (l.code == "DELAY" && l.waarde > 0 && l.eenheid == "h" && NtsDekking(l, eerste, laatste))
+      if (l.code == "DELAY" && l.waarde > 0 && l.eenheid == "h" && NtsDekking(l, eerste, laatste, s.vaar_van, s.vaar_tot))
         o.oponthoud_uur += l.waarde;
     r->oponthoud_uur += o.oponthoud_uur;
     per_bericht[b->nummer] = r->objecten.size();
