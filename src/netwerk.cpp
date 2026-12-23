@@ -896,8 +896,16 @@ std::vector<Gevonden> Netwerk::Routes(const LL& van, const LL& naar, const Schip
       g.vakken.push_back(vid);
       g.km += v.km;
       std::vector<LL> c = v.lijn;
-      const LL& ku = m_knoop.count(u) ? m_knoop.at(u) : c.front();
-      if (Haversine(c.front(), ku) > Haversine(c.back(), ku)) std::reverse(c.begin(), c.end());
+      // Richting van het vak: sluit aan op het eind van de lijn tot nu toe;
+      // voor het eerste vak het knooppunt waar we het vak in varen.
+      // (Kopie, geen verwijzing: met MSVC wees een verwijzing hier soms naar
+      // een opgeruimde tijdelijke waarde, waardoor vakken verkeerd om kwamen.)
+      LL ref = c.front();
+      if (!g.lijn.empty())
+        ref = g.lijn.back();
+      else if (m_knoop.count(u))
+        ref = m_knoop.at(u);
+      if (Haversine(c.front(), ref) > Haversine(c.back(), ref)) std::reverse(c.begin(), c.end());
       g.lijn.insert(g.lijn.end(), g.lijn.empty() ? c.begin() : c.begin() + 1, c.end());
       const auto& o = oordeel.at(vid);
       if (!o.first) g.passeerbaar = false;
