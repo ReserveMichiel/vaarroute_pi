@@ -21,8 +21,9 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y libwxgtk3.2-dev xvfb
       - name: Testen
         run: |
-          make -C tests
+          make -C tests alle
           xvfb-run -a tests/test_afsluiten
+          xvfb-run -a tests/test_planner
 
   windows:
     runs-on: windows-2022

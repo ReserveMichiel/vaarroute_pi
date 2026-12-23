@@ -563,6 +563,12 @@ void ObjectLijst::Zet(const Route* route, std::vector<Rij> rijen, RechtsFn recht
 
 void ObjectLijst::WerkTekstenBij() { Refresh(); }
 
+bool ObjectLijst::Geldig(const Rij& r) const {
+  if (!m_route || r.index < 0) return false;
+  return r.sector ? r.index < (int)m_route->marifoon.size()
+                  : r.index < (int)m_route->objecten.size();
+}
+
 bool ObjectLijst::IsOpen(const Rij& r) const {
   return r.index >= 0 && !r.sector && m_open.count({false, r.index});
 }
@@ -623,7 +629,7 @@ wxCoord ObjectLijst::OnGetRowHeight(size_t i) const {
   int ch = dc.GetCharHeight(), pad = FromDIP(8);
   int w = std::max(FromDIP(150), GetClientSize().GetWidth());
   int h = pad * 2 + ch + FromDIP(2);
-  if (r.index >= 0 && !r.sector && !r.gepasseerd && m_route) {
+  if (r.index >= 0 && !r.sector && !r.gepasseerd && Geldig(r)) {
     const Object& o = m_route->objecten[r.index];
     wxString sub = o.melding.IsEmpty() ? o.Samenvatting() : o.melding;
     int badge = o.vhf.IsEmpty() ? 0 : VhfBreedte(dc, o.vhf[0]) + FromDIP(8);
@@ -666,6 +672,7 @@ void ObjectLijst::TekenRij(wxDC& dc, size_t i, const wxRect& rc) const {
     dc.DrawText(Inkorten(dc, r.tekst, xr - FromDIP(16)), FromDIP(16), y);
     return;
   }
+  if (!Geldig(r)) return;  // rij van een route die er niet meer is
   if (r.sector) {
     const Sector& s = m_route->marifoon[r.index];
     if (gc) {

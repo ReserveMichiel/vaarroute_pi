@@ -37,6 +37,8 @@ public:
   ~RoutePaneel() override;
 
   void ToonReis(const Reis* reis);
+  /// Vóór de reis in de plugin wordt vervangen: niets meer naar de oude routes laten wijzen.
+  void LosVanReis();
   /// Voor het afsluiten: niets meer doorgeven aan de plugin.
   void Afsluiten();
   /// Nieuwe scheepspositie: km langs de route en snelheid (kn).

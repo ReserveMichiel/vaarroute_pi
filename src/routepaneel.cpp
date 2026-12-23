@@ -397,7 +397,13 @@ void RoutePaneel::StartRoute(int i) {
 // ---------------------------------------------------------------------------
 // De reis en de lijst
 
+void RoutePaneel::LosVanReis() {
+  m_reis = nullptr;
+  if (m_lijst) m_lijst->Zet(nullptr, {}, nullptr);
+}
+
 void RoutePaneel::ToonReis(const Reis* reis) {
+  LosVanReis();
   m_reis = reis;
   m_route = 0;
   m_gekozen_sector = -1;

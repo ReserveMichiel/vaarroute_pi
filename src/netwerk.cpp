@@ -839,6 +839,9 @@ std::vector<Gevonden> Netwerk::Routes(const LL& van, const LL& naar, const Schip
       if (p.status == Punt::MOET_OPEN) open++;
     // elke brug die open moet telt als 1 km extra: een vrije doorvaart wint
     if (open) extra[kv.first] = 1.0 * open;
+    // zonder filter (er is geen route die past): een vak dat niet past telt als
+    // 1000 km omvaren, zodat alleen onvermijdelijke bezwaren op de route komen
+    if (!o.first && !filter) extra[kv.first] += 1000.0;
     if (o.first || !filter) toegestaan.insert(kv.first);
   }
 
@@ -1471,6 +1474,12 @@ Reis Netwerk::Plan(const LL& van, const LL& naar, const Schip& s, const std::vec
     }
     std::stable_sort(r.objecten.begin(), r.objecten.end(),
                      [](const Object& a, const Object& b) { return a.km < b.km; });
+    // waar de route vastloopt: het eerste object dat niet past
+    for (const auto& o : r.objecten)
+      if (o.status == "blokkeert") {
+        r.vast_km = o.km;
+        break;
+      }
     reis.routes.push_back(r);
   }
   std::stable_sort(reis.routes.begin(), reis.routes.end(), [](const Route& a, const Route& b) {

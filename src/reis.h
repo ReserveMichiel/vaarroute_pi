@@ -37,6 +37,8 @@ struct Route {
   wxString status;
   wxArrayString redenen, vaarwegen;
   wxString vrij_vanaf;
+  /// Route die niet past: km waar hij vastloopt (eerste object dat niet past), anders -1.
+  double vast_km = -1;
   std::vector<Sector> marifoon;
   std::vector<Object> objecten;
   std::vector<std::pair<double, double>> lijn;  // lat, lon

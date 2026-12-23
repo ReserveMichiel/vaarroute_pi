@@ -159,6 +159,8 @@ private:
   };
   std::vector<Regel> Regels(const Rij& r, int breedte, wxDC& dc) const;
   bool IsOpen(const Rij& r) const;
+  /// Verwijst de rij naar een object of sector dat in de route bestaat?
+  bool Geldig(const Rij& r) const;
 
   const Route* m_route = nullptr;
   std::vector<Rij> m_rijen;

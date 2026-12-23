@@ -89,6 +89,7 @@ int VaarroutePi::Init() {
   }
 
   LeesSchip();
+  m_paneel->ToonSchip();  // het label is al getekend voordat het schip was ingelezen
 
   // rechts klikken op de kaart: start, via, eindig hier
   static wxMenu dummy;
@@ -97,17 +98,6 @@ int VaarroutePi::Init() {
   m_menu_eind = AddCanvasContextMenuItem(new wxMenuItem(&dummy, -1, "Vaarroute: eindig hier"), this);
   m_menu_plek = AddCanvasContextMenuItem(
       new wxMenuItem(&dummy, -1, U("Vaarroute: bewaar als plaats…")), this);
-
-  // laatst gebruikte reis, anders de voorbeeldreis
-  wxString pad;
-  wxFileConfig* conf = GetOCPNConfigObject();
-  if (conf) {
-    conf->SetPath("/PlugIns/Vaarroute");
-    conf->Read("Reis", &pad, "");
-  }
-  if (pad.IsEmpty() || !wxFileExists(pad))
-    pad = map + wxFileName::GetPathSeparator() + "voorbeeldreis.json";
-  LaadReis(pad, false);
 
   // vaarweggegevens: kort na het starten controleren (hooguit 1x per dag)
   wxString prive = *GetpPrivateApplicationDataLocation();
@@ -192,6 +182,7 @@ bool VaarroutePi::LaadReis(const wxString& pad, bool melden) {
     if (melden) wxMessageBox(fout, "Vaarroute", wxOK | wxICON_WARNING);
     return false;
   }
+  if (m_paneel) m_paneel->LosVanReis();  // eerst loskoppelen: de oude routes verdwijnen
   m_reis = nieuw;
   m_reis_geladen = true;
   m_geselecteerd = -1;
@@ -446,6 +437,7 @@ wxString VaarroutePi::Plan(const LL& van, const LL& naar, const std::vector<LL>&
   if (a.IsEmpty()) a = vw.IsEmpty() ? wxString("Start") : vaarweg(vw[0]);
   if (b.IsEmpty()) b = vw.IsEmpty() ? wxString("Eind") : vaarweg(vw.Last());
   r.naam = a + U(" → ") + b;
+  if (m_paneel) m_paneel->LosVanReis();  // eerst loskoppelen: de oude routes verdwijnen
   m_reis = r;
   m_reis_geladen = true;
   m_geselecteerd = -1;
@@ -488,6 +480,7 @@ void VaarroutePi::KiesOpKaart(int soort) {
 }
 
 void VaarroutePi::WisReis() {
+  if (m_paneel) m_paneel->LosVanReis();  // eerst loskoppelen: de oude routes verdwijnen
   m_reis = Reis();
   m_reis_geladen = false;
   m_geselecteerd = -1;
@@ -701,7 +694,28 @@ void VaarroutePi::Teken(piDC& dc, PlugIn_ViewPort* vp, int canvas_ix) {
   for (int k = 0; k < (int)m_reis.routes.size(); k++)
     if (k != ri) lijn(m_reis.routes[k], 2, wxColour(170, 165, 225));
   TekenSectoren(dc, vp, r, false);  // blauwe band onder de routelijn
-  lijn(r, 4, r.Mogelijk() ? wxColour(127, 119, 221) : wxColour(226, 75, 74));
+  if (r.Mogelijk() || r.vast_km < 0) {
+    lijn(r, 4, r.Mogelijk() ? wxColour(127, 119, 221) : wxColour(226, 75, 74));
+  } else {
+    // past niet: tot het punt waar hij vastloopt gewoon, daarna rood
+    auto stuk = [&](double a, double b, int dikte, const wxColour& kleur) {
+      std::vector<wxPoint> pts;
+      auto voeg = [&](const std::pair<double, double>& ll) {
+        wxPoint p;
+        GetCanvasPixLL(vp, &p, ll.first, ll.second);
+        pts.push_back(p);
+      };
+      voeg(r.PuntOpKm(a));
+      for (const auto& ll : r.Stuk(a, b)) voeg(ll);
+      voeg(r.PuntOpKm(b));
+      if (pts.size() < 2) return;
+      dc.SetPen(wxPen(kleur, dikte, wxPENSTYLE_SOLID));
+      dc.DrawLines((int)pts.size(), pts.data());
+    };
+    double eind = r.lijn_km.empty() ? r.km : r.lijn_km.back();
+    stuk(0, r.vast_km, 4, wxColour(127, 119, 221));
+    stuk(r.vast_km, eind, 3, wxColour(226, 75, 74));
+  }
 
   // objecten
   bool filter = m_paneel->FilterAan();
@@ -918,25 +932,60 @@ long VaarroutePi::LigplekBij(const wxPoint& p, int ci) const {
   return beste;
 }
 
+// kleur en letter per LVBHB-categorie (op naam, de ids kunnen veranderen)
+void LvbhbSymbool(const wxString& cat, wxColour* kleur, wxString* letter) {
+  wxString c = cat.Lower();
+  struct {
+    const char* sleutel;
+    wxColour k;
+    const char* l;
+  } T[] = {{"anker", wxColour(40, 60, 110), "A"},       {"wacht", wxColour(120, 120, 120), "W"},
+           {"wilde", wxColour(150, 110, 40), "w"},      {"kop op", wxColour(196, 150, 60), "K"},
+           {"marrekrite", wxColour(46, 125, 50), "M"},  {"landelijk", wxColour(46, 125, 50), "M"},
+           {"loswal", wxColour(110, 80, 60), "L"},      {"vlucht", wxColour(200, 60, 50), "V"},
+           {"carrousel", wxColour(31, 143, 138), "C"},  {"erfgoed", wxColour(120, 60, 140), "E"},
+           {"museum", wxColour(120, 60, 140), "E"},     {"werf", wxColour(120, 60, 140), "E"},
+           {"bunker", wxColour(60, 60, 60), "D"},       {"bijzonder", wxColour(214, 120, 30), "!"},
+           {"prive", wxColour(150, 150, 150), "P"},     {"commerci", wxColour(90, 90, 160), "H"},
+           {"haven", wxColour(31, 95, 163), "H"}};
+  for (const auto& t : T)
+    if (c.Contains(t.sleutel)) {
+      *kleur = t.k;
+      *letter = t.l;
+      return;
+    }
+  *kleur = wxColour(31, 95, 163);
+  *letter = "L";
+}
+
 void VaarroutePi::TekenLvbhb(piDC& dc, PlugIn_ViewPort* vp) {
   if (!m_lvbhb || !m_lvbhb->OpKaart() || m_lvbhb->Alle().empty()) return;
   if (vp->view_scale_ppm < 0.003) return;  // heel Nederland in beeld: te druk
   bool iconen = vp->view_scale_ppm > 0.008;
   bool namen = vp->view_scale_ppm > 0.05;
-  int maat = m_paneel ? m_paneel->FromDIP(20) : 20;
+  int maat = m_paneel ? m_paneel->FromDIP(18) : 18;
   wxFont naam(wxFontInfo(8).Family(wxFONTFAMILY_SWISS));
+  wxFont vet(wxFontInfo(8).Family(wxFONTFAMILY_SWISS).Bold());
   for (const auto& l : m_lvbhb->Alle()) {
     wxPoint p;
     GetCanvasPixLL(vp, &p, l.lat, l.lon);
     if (p.x < -100 || p.y < -20 || p.x > vp->pix_width + 20 || p.y > vp->pix_height + 20)
       continue;
-    wxBitmap bm = iconen ? m_lvbhb->Icoon(l.cat, maat) : wxBitmap();
-    if (bm.IsOk()) {
-      dc.DrawBitmap(bm, p.x - bm.GetWidth() / 2, p.y - bm.GetHeight() / 2, true);
-    } else {
-      dc.SetPen(wxPen(*wxWHITE, 1));
-      dc.SetBrush(wxBrush(wxColour(30, 70, 120)));
-      dc.DrawCircle(p.x, p.y, iconen ? 6 : 4);
+    // eigen symbool (rondje met letter) in plaats van het plaatje van de site:
+    // een bitmap tekenen in OpenGL-stand gaf een groen scherm (23-12-2026)
+    wxColour kleur;
+    wxString letter;
+    LvbhbSymbool(m_lvbhb->CategorieNaam(l.cat), &kleur, &letter);
+    dc.SetPen(wxPen(*wxWHITE, iconen ? 2 : 1));
+    dc.SetBrush(wxBrush(kleur));
+    int r = iconen ? maat / 2 : 4;
+    dc.DrawCircle(p.x, p.y, r);
+    if (iconen) {
+      dc.SetFont(vet);
+      wxCoord lw, lh;
+      dc.GetTextExtent(letter, &lw, &lh);
+      dc.SetTextForeground(*wxWHITE);
+      dc.DrawText(letter, p.x - lw / 2, p.y - lh / 2);
     }
     if (namen) {
       dc.SetFont(naam);
