@@ -510,6 +510,12 @@ wxString Netwerk::Vaarwegnaam(long vak) const {
 // ---------------------------------------------------------------------------
 // Beoordeling per vak
 
+/// Een brug waarvan geen enkele doorvaartopening bekend is: hoogte en breedte
+/// onbekend. Vaak een gemeentelijke vaste brug; behandelen als rode vlag.
+static bool OnbekendeBrug(const Punt& p) {
+  return p.soort == Punt::BRUG && p.status == Punt::ONBEKEND && p.object && p.openingen.empty();
+}
+
 void Netwerk::Beoordeel(const Vak& v, const Schip& s, bool* ok, std::vector<Punt>* punten) const {
   *ok = true;
   // maximale afmetingen op het traject
@@ -834,11 +840,14 @@ std::vector<Gevonden> Netwerk::Routes(const LL& van, const LL& naar, const Schip
   for (const auto& kv : m_vak) {
     auto& o = oordeel[kv.first];
     Beoordeel(kv.second, s, &o.first, &o.second);
-    int open = 0;
-    for (const auto& p : o.second)
+    int open = 0, onbekend = 0;
+    for (const auto& p : o.second) {
       if (p.status == Punt::MOET_OPEN) open++;
-    // elke brug die open moet telt als 1 km extra: een vrije doorvaart wint
-    if (open) extra[kv.first] = 1.0 * open;
+      if (OnbekendeBrug(p)) onbekend++;
+    }
+    // elke brug die open moet telt als 1 km extra: een vrije doorvaart wint;
+    // een brug waar niets van bekend is als 25 km: liever niet als het anders kan
+    if (open || onbekend) extra[kv.first] = 1.0 * open + 25.0 * onbekend;
     // zonder filter (er is geen route die past): een vak dat niet past telt als
     // 1000 km omvaren, zodat alleen onvermijdelijke bezwaren op de route komen
     if (!o.first && !filter) extra[kv.first] += 1000.0;
@@ -1458,6 +1467,10 @@ Reis Netwerk::Plan(const LL& van, const LL& naar, const Schip& s, const std::vec
       } else if (p.status == Punt::KRAP) {
         o.laag = 2;
         o.melding = "krap: " + G(p.hoogte) + " m bij " + G(s.Laagst()) + " m hoogte";
+      } else if (OnbekendeBrug(p)) {
+        // geen enkele opening bekend: kan een lage vaste brug zijn (Koepoortsbrug Leiden)
+        o.laag = 1;
+        o.melding = U("doorvaarthoogte onbekend · geen gegevens over deze brug, vooraf navragen");
       } else if (p.status == Punt::ONBEKEND && p.soort == Punt::BRUG) {
         o.laag = 2;
         o.melding = "doorvaarthoogte onbekend";
