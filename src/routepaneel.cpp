@@ -6,6 +6,7 @@
 #include <cmath>
 #include <set>
 
+#include <wx/fileconf.h>
 #include <wx/filedlg.h>
 #ifdef __WXMSW__
 #include <wx/msw/wrapcctl.h>
@@ -105,8 +106,10 @@ RoutePaneel::RoutePaneel(wxWindow* ouder, VaarroutePi* plugin)
   ld->Add(m_redenen, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, FromDIP(12));
   m_redenen->Hide();
   m_legenda = new ui::Legenda(m_lijstdeel, [this](int soort) {
-    m_soort_filter = soort;
+    m_toon[soort] = !m_toon[soort];
+    BewaarToon();
     Bouw();
+    m_plugin->Herteken();
   });
   ld->Add(m_legenda, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, FromDIP(12));
   ld->AddSpacer(FromDIP(6));
@@ -133,6 +136,8 @@ RoutePaneel::RoutePaneel(wxWindow* ouder, VaarroutePi* plugin)
   hoofd->Add(Streep(this), 0, wxEXPAND);
   BouwVoet(hoofd);
   SetSizer(hoofd);
+  LeesToon();
+  WerkKaartVinkjesBij();
 
   Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { ToonPlannen(true); }, ID_PLANNEN);
   Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { m_plugin->BeheerPlekken(); }, ID_PLEKKEN);
@@ -179,6 +184,20 @@ void RoutePaneel::BouwKop(wxSizer* hoofd) {
 
 void RoutePaneel::BouwVoet(wxSizer* hoofd) {
   auto* voet = new wxBoxSizer(wxVERTICAL);
+  // kaartlagen aan en uit
+  auto* lagen = new wxWrapSizer(wxHORIZONTAL);
+  lagen->Add(Label(this, "Toon op kaart:"), 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(10));
+  m_toon_lvbhb = new wxCheckBox(this, wxID_ANY, U("LVBHB-plaatsen"));
+  m_toon_plaatsen = new wxCheckBox(this, wxID_ANY, U("Mijn plaatsen"));
+  lagen->Add(m_toon_lvbhb, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(12));
+  lagen->Add(m_toon_plaatsen, 0, wxALIGN_CENTER_VERTICAL);
+  m_toon_lvbhb->Bind(wxEVT_CHECKBOX, [this](wxCommandEvent& e) {
+    m_plugin->ZetLvbhbOpKaart(e.IsChecked());
+  });
+  m_toon_plaatsen->Bind(wxEVT_CHECKBOX, [this](wxCommandEvent& e) {
+    m_plugin->ZetPlaatsenOpKaart(e.IsChecked());
+  });
+  voet->Add(lagen, 0, wxEXPAND | wxBOTTOM, FromDIP(6));
   auto* rij = new wxBoxSizer(wxHORIZONTAL);
   m_schip_label = new wxStaticText(this, wxID_ANY, "", wxDefaultPosition, wxDefaultSize,
                                    wxST_ELLIPSIZE_END);
@@ -196,6 +215,34 @@ void RoutePaneel::BouwVoet(wxSizer* hoofd) {
   voet->Add(m_gegevens_status, 0, wxEXPAND | wxTOP, FromDIP(2));
   hoofd->Add(voet, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP | wxBOTTOM, FromDIP(10));
   ToonSchip();
+}
+
+bool RoutePaneel::Toont(const Object& o) const {
+  int c = ui::Categorie(o);
+  return m_toon[c < 0 ? 4 : c];
+}
+
+void RoutePaneel::WerkKaartVinkjesBij() {
+  if (m_toon_lvbhb) m_toon_lvbhb->SetValue(m_plugin->LvbhbOpKaart());
+  if (m_toon_plaatsen) m_toon_plaatsen->SetValue(m_plugin->PlaatsenOpKaart());
+}
+
+void RoutePaneel::LeesToon() {
+  wxFileConfig* c = GetOCPNConfigObject();
+  if (!c) return;
+  c->SetPath("/PlugIns/Vaarroute");
+  wxString t;
+  if (c->Read("Toon", &t) && t.Length() == (size_t)ui::Legenda::N)
+    for (int i = 0; i < ui::Legenda::N; i++) m_toon[i] = t[i] == '1';
+}
+
+void RoutePaneel::BewaarToon() const {
+  wxFileConfig* c = GetOCPNConfigObject();
+  if (!c) return;
+  wxString t;
+  for (bool b : m_toon) t += b ? "1" : "0";
+  c->SetPath("/PlugIns/Vaarroute");
+  c->Write("Toon", t);
 }
 
 void RoutePaneel::BouwPlandeel(wxSizer* hoofd) {
@@ -218,11 +265,12 @@ void RoutePaneel::BouwPlandeel(wxSizer* hoofd) {
   titel->SetForegroundColour(ui::TEKST);
   titel->SetMinSize(wxSize(FromDIP(40), -1));
   kop->Add(titel, 1, wxALIGN_CENTER_VERTICAL | wxLEFT | wxRIGHT, FromDIP(6));
-  m_reizen_knop = new ui::Knop(p, ID_OPGESLAGEN, U("Opgeslagen reizen ▾"), ui::Icoon::GEEN, 0,
+  m_reizen_knop = new ui::Knop(p, ID_OPGESLAGEN, U("Reizen ▾"), ui::Icoon::GEEN, 0,
                                U("Opgeslagen reizen"));
   kop->Add(m_reizen_knop, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(6));
   kop->Add(new ui::Knop(p, ID_WIS, "Wis", ui::Icoon::WIS, 0, U("Alles wissen en opnieuw beginnen")),
-           0, wxALIGN_CENTER_VERTICAL);
+           0, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(6));
+  kop->Add(new ui::Knop(p, ID_MEER, "", ui::Icoon::MEER, 0, U("Meer")), 0, wxALIGN_CENTER_VERTICAL);
   s->Add(kop, 0, wxEXPAND | wxALL, FromDIP(12));
 
   auto* g = new wxFlexGridSizer(2, FromDIP(8), FromDIP(6));
@@ -313,20 +361,6 @@ void RoutePaneel::BouwPlandeel(wxSizer* hoofd) {
   hoofd->Add(m_plandeel, 1, wxEXPAND);
   m_plandeel->Hide();
 
-  // smal paneel: kortere knop in de kop, en alles op de breedte van het paneel
-  m_plandeel->Bind(wxEVT_SIZE, [this](wxSizeEvent& e) {
-    e.Skip();
-    bool smal = e.GetSize().GetWidth() < FromDIP(380);
-    wxString t = smal ? U("Reizen ▾") : U("Opgeslagen reizen ▾");
-    if (m_reizen_knop->Tekst() != t) {
-      m_reizen_knop->ZetTekst(t);
-      CallAfter([this] {
-        m_plandeel->Layout();
-        m_plandeel->FitInside();
-      });
-    }
-  });
-
   m_plandeel->Bind(wxEVT_BUTTON, &RoutePaneel::OnPlan, this, ID_PLAN);
   m_plandeel->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { BewaarReis(); }, ID_BEWAAR_REIS);
   m_plandeel->Bind(wxEVT_BUTTON, &RoutePaneel::OnOpgeslagen, this, ID_OPGESLAGEN);
@@ -407,7 +441,6 @@ void RoutePaneel::ToonReis(const Reis* reis) {
   m_reis = reis;
   m_route = 0;
   m_gekozen_sector = -1;
-  m_soort_filter = -1;
   if (m_lijst) m_lijst->VergeetOpen();
   VulRoutekaarten();
   WerkKopBij();
@@ -488,13 +521,13 @@ void RoutePaneel::WerkSectorBij() {
 }
 
 void RoutePaneel::WerkLegendaBij() {
-  int aantal[4] = {0, 0, 0, 0};
+  int aantal[ui::Legenda::N] = {0, 0, 0, 0, 0};
   if (m_reis && m_route < (int)m_reis->routes.size())
     for (const auto& o : m_reis->routes[m_route].objecten) {
       int c = ui::Categorie(o);
-      if (c >= 0 && o.km >= m_km) aantal[c]++;
+      if (o.km >= m_km) aantal[c < 0 ? 4 : c]++;
     }
-  m_legenda->Zet(aantal, m_soort_filter);
+  m_legenda->Zet(aantal, m_toon);
 }
 
 void RoutePaneel::Bouw() {
@@ -515,11 +548,10 @@ void RoutePaneel::Bouw() {
     };
     for (int i = 0; i < (int)r.objecten.size(); i++) {
       const Object& o = r.objecten[i];
-      if (m_filter_aan && !o.VraagtAandacht()) continue;
+      if (!Toont(o)) continue;
       bool gep = o.km < m_km;
       if (!gep && m_eerstvolgend < 0) m_eerstvolgend = i;  // voor de kaart
-      if (m_soort_filter >= 0 && ui::Categorie(o) != m_soort_filter) continue;
-      if (!gep && m_soort_filter < 0)
+      if (!gep)
         for (; si < r.marifoon.size() && r.marifoon[si].van_km <= o.km; si++)
           if (r.marifoon[si].van_km > m_km) sector(si);
       ui::ObjectLijst::Rij x;
@@ -528,8 +560,7 @@ void RoutePaneel::Bouw() {
       if (!gep && !actueel_gezet) x.actueel = actueel_gezet = true;
       rijen.push_back(x);
     }
-    if (m_soort_filter < 0)
-      for (; si < r.marifoon.size(); si++)
+    for (; si < r.marifoon.size(); si++)
         if (r.marifoon[si].van_km > m_km) sector(si);
     if (!actueel_gezet && !rijen.empty()) {
       ui::ObjectLijst::Rij x;
@@ -629,11 +660,9 @@ void RoutePaneel::ToonSchip() {
 // Menu achter de drie puntjes.
 void RoutePaneel::OnMeer(wxCommandEvent& e) {
   wxMenu m;
-  m.AppendCheckItem(ID_M_FILTER, "Verberg vrije doorvaarten")->Check(m_filter_aan);
-  m.AppendSeparator();
   m.Append(ID_M_REIZEN, U("Opgeslagen reizen beheren…"));
   m.Append(ID_M_PLEKKEN, U("Plaatsen beheren…"));
-  m.AppendCheckItem(ID_M_LVBHB, U("LVBHB-ligplekken op de kaart"))->Check(m_plugin->LvbhbOpKaart());
+  m.AppendCheckItem(ID_M_LVBHB, U("Toon LVBHB-plaatsen"))->Check(m_plugin->LvbhbOpKaart());
   m.AppendSeparator();
   m.Append(ID_M_LAAD, U("Reis laden uit bestand…"));
   m.Append(ID_M_GPX, U("Route exporteren als GPX…"))->Enable(m_reis != nullptr);
@@ -644,14 +673,15 @@ void RoutePaneel::OnMeer(wxCommandEvent& e) {
       m, knop ? ScreenToClient(knop->ClientToScreen(wxPoint(0, knop->GetSize().y)))
               : wxDefaultPosition);
   switch (keuze) {
-    case ID_M_FILTER:
-      m_filter_aan = !m_filter_aan;
-      Bouw();
-      m_plugin->Herteken();
-      break;
     case ID_M_REIZEN: BeheerReizen(this, m_plugin->MijnReizen()); break;
-    case ID_M_PLEKKEN: m_plugin->BeheerPlekken(); break;
-    case ID_M_LVBHB: m_plugin->ZetLvbhbOpKaart(!m_plugin->LvbhbOpKaart()); break;
+    case ID_M_PLEKKEN:
+      m_plugin->BeheerPlekken();
+      WerkKaartVinkjesBij();
+      break;
+    case ID_M_LVBHB:
+      m_plugin->ZetLvbhbOpKaart(!m_plugin->LvbhbOpKaart());
+      WerkKaartVinkjesBij();
+      break;
     case ID_M_LVBHB_BIJWERKEN: m_plugin->LvbhbBijwerken(); break;
     case ID_M_LAAD: {
       wxFileDialog dlg(this, "Reis laden", "", "", "Reisbestanden (*.json)|*.json",
@@ -764,7 +794,9 @@ void RoutePaneel::ZetPlanPunt(int soort, double lat, double lon, const wxString&
 void RoutePaneel::KiesPlek(int soort) {
   static const char* T[3] = {"Van: kies een plaats", "Via: kies een plaats", "Naar: kies een plaats"};
   Plek pl;
-  if (!m_plugin->KiesPlek(U(T[soort]), &pl)) return;
+  bool gekozen = m_plugin->KiesPlek(U(T[soort]), &pl);
+  WerkKaartVinkjesBij();  // in het venster kan 'op de kaart tonen' veranderd zijn
+  if (!gekozen) return;
   PlanPunt p;
   p.gezet = true;
   p.p = LL{pl.lon, pl.lat};

@@ -571,12 +571,11 @@ bool VaarroutePi::MouseEventHook(wxMouseEvent& ev) {
     return false;
   }
   const Route& r = m_reis.routes[ri];
-  bool filter = m_paneel->FilterAan();
   int beste = -1;
   double beste_d = 12 * 12;  // binnen 12 beeldpunten
   for (int i = 0; i < (int)r.objecten.size(); i++) {
     const Object& o = r.objecten[i];
-    if (filter && !o.VraagtAandacht()) continue;
+    if (!m_paneel->Toont(o)) continue;
     wxPoint q;
     GetCanvasPixLL(&m_vp[ci], &q, o.lat, o.lon);
     double d = (double)(q.x - p.x) * (q.x - p.x) + (double)(q.y - p.y) * (q.y - p.y);
@@ -718,12 +717,11 @@ void VaarroutePi::Teken(piDC& dc, PlugIn_ViewPort* vp, int canvas_ix) {
   }
 
   // objecten
-  bool filter = m_paneel->FilterAan();
   int eerst = m_paneel->Eerstvolgend();
   double km = m_paneel->PositieKm();
   for (int i = 0; i < (int)r.objecten.size(); i++) {
     const Object& o = r.objecten[i];
-    if (filter && !o.VraagtAandacht()) continue;
+    if (!m_paneel->Toont(o)) continue;
     wxPoint p;
     GetCanvasPixLL(vp, &p, o.lat, o.lon);
     if (p.x < -20 || p.y < -20 || p.x > vp->pix_width + 20 || p.y > vp->pix_height + 20)
@@ -880,6 +878,13 @@ void VaarroutePi::ZetLvbhbOpKaart(bool aan) {
   if (!m_lvbhb) return;
   m_lvbhb->ZetOpKaart(aan);
   if (aan) m_lvbhb->Controleer(false);
+  Herteken();
+}
+
+void VaarroutePi::ZetPlaatsenOpKaart(bool aan) {
+  if (!m_plekken) return;
+  m_plekken->ZetOpKaart(aan);
+  m_plekken->Bewaar();
   Herteken();
 }
 

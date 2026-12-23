@@ -349,19 +349,21 @@ Legenda::Legenda(wxWindow* ouder, std::function<void(int)> klik)
     Herschik();
   });
   SetCursor(wxCursor(wxCURSOR_HAND));
-  SetToolTip(U("Klik om alleen deze soort te tonen; nog eens klikken toont alles."));
+  SetToolTip(U("Klik om deze soort te verbergen of weer te tonen."));
 }
 
-void Legenda::Zet(const int aantal[4], int actief) {
-  for (int i = 0; i < 4; i++) m_aantal[i] = aantal[i];
-  m_actief = actief;
+void Legenda::Zet(const int aantal[N], const bool aan[N]) {
+  for (int i = 0; i < N; i++) {
+    m_aantal[i] = aantal[i];
+    m_aan[i] = aan[i];
+  }
   Herschik();
   Refresh();
 }
 
 wxString Legenda::Tekst(int i) const {
-  static const char* N[4] = {"actie", "kruiphoogte", "let op", "doorvaart"};
-  return wxString::Format("%s %d", U(N[i]), m_aantal[i]);
+  static const char* T[N] = {"actie", "kruiphoogte", "let op", "doorvaart", "vrij"};
+  return wxString::Format("%s %d", U(T[i]), m_aantal[i]);
 }
 
 void Legenda::Herschik() {
@@ -369,7 +371,7 @@ void Legenda::Herschik() {
   dc.SetFont(GetFont());
   int breed = std::max(FromDIP(100), GetClientSize().GetWidth());
   int h = dc.GetCharHeight() + FromDIP(6), x = 0, y = 0, stip = FromDIP(10);
-  for (int i = 0; i < 4; i++) {
+  for (int i = 0; i < N; i++) {
     int w = stip + FromDIP(5) + dc.GetTextExtent(Tekst(i)).x + FromDIP(14);
     if (x > 0 && x + w > breed) {
       x = 0;
@@ -392,30 +394,29 @@ void Legenda::OnPaint(wxPaintEvent&) {
   dc.SetFont(GetFont());
   std::unique_ptr<wxGraphicsContext> gc(wxGraphicsContext::Create(dc));
   int stip = FromDIP(10);
-  for (int i = 0; i < 4; i++) {
+  for (int i = 0; i < N; i++) {
     const wxRect& r = m_vak[i];
-    bool uit = m_actief >= 0 && m_actief != i;
     int cy = r.y + r.height / 2;
+    wxColour k = i == 4 ? wxColour(170, 170, 170) : KleurVan(i);
     if (gc) {
-      if (m_actief == i) {
-        gc->SetPen(wxPen(KleurVan(i)));
-        gc->SetBrush(wxBrush(wxColour(236, 240, 246)));
-        gc->DrawRoundedRectangle(r.x, r.y + 1, r.width - FromDIP(6), r.height - 2, r.height / 2.0);
+      if (m_aan[i]) {  // aan: vol bolletje
+        gc->SetPen(*wxTRANSPARENT_PEN);
+        gc->SetBrush(wxBrush(k));
+      } else {  // uit: alleen een rand
+        gc->SetPen(wxPen(wxColour(190, 190, 190), std::max(1, FromDIP(1))));
+        gc->SetBrush(*wxTRANSPARENT_BRUSH);
       }
-      wxColour k = uit ? wxColour(205, 205, 205) : KleurVan(i);
-      gc->SetPen(*wxTRANSPARENT_PEN);
-      gc->SetBrush(wxBrush(k));
       gc->DrawEllipse(r.x + FromDIP(4), cy - stip / 2.0, stip, stip);
     }
-    dc.SetTextForeground(uit ? LICHTGRIJS : wxColour(68, 68, 68));
+    dc.SetTextForeground(m_aan[i] ? wxColour(68, 68, 68) : LICHTGRIJS);
     dc.DrawText(Tekst(i), r.x + FromDIP(4) + stip + FromDIP(5), cy - dc.GetCharHeight() / 2);
   }
 }
 
 void Legenda::OnKlik(wxMouseEvent& e) {
-  for (int i = 0; i < 4; i++)
+  for (int i = 0; i < N; i++)
     if (m_vak[i].Contains(e.GetPosition())) {
-      m_klik(m_actief == i ? -1 : i);
+      m_klik(i);
       return;
     }
 }

@@ -73,11 +73,13 @@ private:
   wxString m_naam, m_kanaal, m_rechts;
 };
 
-/// Legenda met aantallen; klikken filtert de lijst op die soort.
+/// Legenda met aantallen per soort (actie, kruiphoogte, let op, doorvaart, vrij).
+/// Klikken zet die ene soort uit of weer aan; de andere blijven zoals ze zijn.
 class Legenda : public wxWindow {
 public:
+  static const int N = 5;
   Legenda(wxWindow* ouder, std::function<void(int)> klik);
-  void Zet(const int aantal[4], int actief);
+  void Zet(const int aantal[N], const bool aan[N]);
 
 private:
   wxString Tekst(int i) const;
@@ -85,9 +87,9 @@ private:
   void OnPaint(wxPaintEvent&);
   void OnKlik(wxMouseEvent& e);
   std::function<void(int)> m_klik;
-  int m_aantal[4] = {0, 0, 0, 0};
-  int m_actief = -1;
-  wxRect m_vak[4];
+  int m_aantal[N] = {0, 0, 0, 0, 0};
+  bool m_aan[N] = {true, true, true, true, false};
+  wxRect m_vak[N];
 };
 
 /// Kaartje met een samenvatting van één route (in het planscherm).

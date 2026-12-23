@@ -80,6 +80,8 @@ public:
   Lvbhb* LvbhbLigplekken() { return m_lvbhb.get(); }
   bool LvbhbOpKaart() const { return m_lvbhb && m_lvbhb->OpKaart(); }
   void ZetLvbhbOpKaart(bool aan);
+  bool PlaatsenOpKaart() const { return m_plekken && m_plekken->OpKaart(); }
+  void ZetPlaatsenOpKaart(bool aan);
   void LvbhbBijwerken();
   void ToonLigplek(long id);
   Reizen* MijnReizen() { return m_reizen.get(); }

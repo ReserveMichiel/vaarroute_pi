@@ -45,7 +45,10 @@ public:
   void ZetPositie(double km, double sog_kn, bool op_route);
 
   int GekozenRoute() const { return m_route; }
-  bool FilterAan() const { return m_filter_aan; }
+  /// Wordt dit object getoond (in de lijst en op de kaart)? Volgt de legenda.
+  bool Toont(const Object& o) const;
+  /// Vinkjes 'Toon op kaart' bijwerken (na een wijziging elders).
+  void WerkKaartVinkjesBij();
   /// Index van het eerstvolgende object (voor de kaart), of -1.
   int Eerstvolgend() const { return m_eerstvolgend; }
   double PositieKm() const { return m_km; }
@@ -103,6 +106,8 @@ private:
   void LaadOpgeslagen(const OpgeslagenReis& r);
   void Melding(const wxString& t);
   void Wis();
+  void LeesToon();
+  void BewaarToon() const;
   void StartRoute(int i);
 
   VaarroutePi* m_plugin;
@@ -113,8 +118,8 @@ private:
   int m_eerstvolgend = -1;
   wxLongLong m_laatst_bijgewerkt = 0;
   bool m_dicht = false;
-  bool m_filter_aan = true;
-  int m_soort_filter = -1;
+  bool m_toon[ui::Legenda::N] = {true, true, true, true, false};  // actie … vrij
+  wxCheckBox *m_toon_lvbhb = nullptr, *m_toon_plaatsen = nullptr;
   int m_gekozen_sector = -1;
   size_t m_eerste_zichtbaar = 0;
   wxLongLong m_zelf_gescrold = 0;
