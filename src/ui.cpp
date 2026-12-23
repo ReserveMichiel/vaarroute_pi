@@ -2,6 +2,8 @@
 // License: GPLv3+
 #include "ui.h"
 
+#include <set>
+
 #include <algorithm>
 #include <cmath>
 #include <memory>
@@ -14,6 +16,7 @@
 namespace ui {
 
 int Categorie(const Object& o) {
+  if (o.NtsErnst() >= 2) return 0;  // stremming gaat voor kruiphoogte
   if (o.status == "kruip") return 1;
   if (o.laag == 1) return 0;
   if (o.laag == 2) return 2;
@@ -618,6 +621,19 @@ std::vector<ObjectLijst::Regel> ObjectLijst::Regels(const Rij& r, int breedte, w
     if (!o.wanneer.IsEmpty() && kv.first.StartsWith("Bedieningstijden")) continue;
     voeg(kv.first + ": " + kv.second);
   }
+  // scheepvaartberichten: per bericht wat, wanneer en de tekst
+  std::set<wxString> getoond;
+  for (const auto& n : o.nts) {
+    wxColour k = n.ernst >= 2 ? ROOD_TEKST : n.ernst == 1 ? LETOP : wxColour(68, 68, 68);
+    voeg(U("NtS ") + n.nummer + U(" · ") + n.tekst, true, 0, k);
+    if (!getoond.insert(n.nummer).second) continue;  // zelfde bericht: tekst maar één keer
+    wxString t = n.inhoud;
+    if (t.length() > 420) t = t.Left(400).BeforeLast(' ') + U(" …");
+    if (!t.IsEmpty()) voeg(t, false, FromDIP(8));
+    wxString bron = n.bron;
+    if (!n.telefoon.IsEmpty()) bron += (bron.IsEmpty() ? "" : U(" · ")) + n.telefoon;
+    if (!bron.IsEmpty()) voeg(U("Bron: ") + bron, false, FromDIP(8), GRIJS);
+  }
   return uit;
 }
 
@@ -708,7 +724,27 @@ void ObjectLijst::TekenRij(wxDC& dc, size_t i, const wxRect& rc) const {
   wxString rt = r.gepasseerd ? wxString() : (m_rechts ? m_rechts(r) : wxString());
   int rw = dc.GetTextExtent(rt).x;
   dc.DrawText(rt, xr - rw, y);
-  dc.DrawText(Inkorten(dc, o.naam, xr - rw - x0 - FromDIP(10)), x0, y);
+  int tag = 0;
+  wxColour tagkleur;
+  if (!r.gepasseerd && o.NtsErnst() >= 0) {
+    int e = o.NtsErnst();
+    tagkleur = e >= 2 ? ACTIE : e == 1 ? LETOP : wxColour(150, 150, 150);
+    dc.SetFont(basis);
+    tag = dc.GetTextExtent("NtS").x + FromDIP(10);
+    dc.SetFont(r.actueel ? groot_vet : groot);
+  }
+  wxString naam = Inkorten(dc, o.naam, xr - rw - x0 - FromDIP(10) - (tag ? tag + FromDIP(6) : 0));
+  dc.DrawText(naam, x0, y);
+  if (tag && gc) {
+    int nx = x0 + dc.GetTextExtent(naam).x + FromDIP(6);
+    dc.SetFont(basis);
+    int th = dc.GetCharHeight();
+    gc->SetPen(wxPen(tagkleur, 1));
+    gc->SetBrush(*wxTRANSPARENT_BRUSH);
+    gc->DrawRoundedRectangle(nx, y + (ch - th) / 2.0, tag, th, FromDIP(3));
+    dc.SetTextForeground(tagkleur);
+    dc.DrawText("NtS", nx + FromDIP(5), y + (ch - th) / 2);
+  }
   y += ch + FromDIP(4);
   if (r.gepasseerd) return;
 
@@ -819,8 +855,14 @@ void Tekst::Breek() {
   m_breedte = w;
   SetLabel(m_tekst);
   Wrap(std::max(FromDIP(40), w));
-  int regels = m_tekst.IsEmpty() ? 0 : (int)GetLabel().Freq('\n') + 1;
-  int h = regels * GetCharHeight();
+  int h = 0;
+  if (!m_tekst.IsEmpty()) {  // echte hoogte van de afgebroken tekst (ook bij kleinere letter)
+    wxClientDC dc(this);
+    dc.SetFont(GetFont());
+    wxCoord bw = 0, bh = 0;
+    dc.GetMultiLineTextExtent(GetLabel(), &bw, &bh);
+    h = std::max<int>(bh, ((int)GetLabel().Freq('\n') + 1) * GetCharHeight());
+  }
   if (GetMinSize().GetHeight() != h) {
     SetMinSize(wxSize(FromDIP(40), h));
     if (GetParent()) GetParent()->Layout();

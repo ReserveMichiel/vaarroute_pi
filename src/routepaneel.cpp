@@ -212,6 +212,7 @@ void RoutePaneel::BouwVoet(wxSizer* hoofd) {
   wxFont klein = m_gegevens_status->GetFont();
   klein.SetPointSize(std::max(7, klein.GetPointSize() - 1));
   m_gegevens_status->SetFont(klein);
+  m_gegevens_status->SetLabel(U("Hulpmiddel, geen navigatiemiddel"));
   voet->Add(m_gegevens_status, 0, wxEXPAND | wxTOP, FromDIP(2));
   hoofd->Add(voet, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP | wxBOTTOM, FromDIP(10));
   ToonSchip();
@@ -353,9 +354,18 @@ void RoutePaneel::BouwPlandeel(wxSizer* hoofd) {
   s->Add(m_routes_kop, 0, wxLEFT | wxRIGHT | wxTOP, FromDIP(12));
   m_routes_sizer = new wxBoxSizer(wxVERTICAL);
   s->Add(m_routes_sizer, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, FromDIP(12));
+  m_afgevallen = new ui::Tekst(p, ui::GRIJS);
+  s->Add(m_afgevallen, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, FromDIP(12));
   m_start = new ui::Knop(p, ID_START, "Start route A", ui::Icoon::GEEN, 1);
   m_start->SetMinSize(wxSize(FromDIP(60), FromDIP(40)));
   s->Add(m_start, 0, wxEXPAND | wxLEFT | wxRIGHT, FromDIP(12));
+  m_data_status = new ui::Tekst(p, ui::LICHTGRIJS);
+  {
+    wxFont f = m_data_status->GetFont();
+    f.SetPointSize(std::max(7, f.GetPointSize() - 1));
+    m_data_status->SetFont(f);
+  }
+  s->Add(m_data_status, 0, wxEXPAND | wxLEFT | wxRIGHT | wxTOP, FromDIP(12));
   s->AddSpacer(FromDIP(12));
   m_plandeel->SetSizer(s);
   hoofd->Add(m_plandeel, 1, wxEXPAND);
@@ -455,11 +465,12 @@ wxString RoutePaneel::TijdTot(double km) const {
   return wxString::Format("%d u %02d", min / 60, min % 60);
 }
 
-wxString RoutePaneel::Vaartijd(double km, int bruggen, int sluizen) const {
+wxString RoutePaneel::Vaartijd(double km, int bruggen, int sluizen, double extra_uur) const {
   double kn = m_reis ? m_reis->kruissnelheid : 6.0;
   if (kn <= 0) kn = 6.0;
   // kruissnelheid + 15 min per brug die open moet + 45 min per sluis
-  int min = (int)std::lround(km / (kn * 1.852) * 60 + 15 * bruggen + 45 * sluizen);
+  // plus oponthoud volgens de scheepvaartberichten
+  int min = (int)std::lround(km / (kn * 1.852) * 60 + 15 * bruggen + 45 * sluizen + 60 * extra_uur);
   return wxString::Format("ca. %d u %02d", min / 60, min % 60);
 }
 
@@ -473,10 +484,12 @@ void RoutePaneel::WerkKopBij() {
   }
   const Route& r = m_reis->routes[m_route];
   int open = 0, sluizen = 0;
+  double extra = 0;
   for (const auto& o : r.objecten) {
     if (o.km < m_km) continue;
     if (o.status == "open") open++;
     if (o.soort == "sluis") sluizen++;
+    extra += o.oponthoud_uur;
   }
   double rest = std::max(0.0, r.km - m_km);
   if (m_titel->GetLabel() != m_reis->naam) {
@@ -485,7 +498,7 @@ void RoutePaneel::WerkKopBij() {
     Layout();
   }
   m_sub->SetLabel(wxString::Format("Route %c", char('A' + m_route)) + U(" · nog ") + Afstand(rest) +
-                  U(" · ") + Vaartijd(rest, open, sluizen));
+                  U(" · ") + Vaartijd(rest, open, sluizen, extra));
   wxString tip = m_reis->schip + "\n" + Periode(m_reis->start, m_reis->eind) +
                  wxString::Format(U("\n%d bruggen open, %d sluizen"), open, sluizen);
   m_titel->SetToolTip(tip);
@@ -493,6 +506,15 @@ void RoutePaneel::WerkKopBij() {
   wxString red;
   for (const auto& x : r.redenen) red += U("✗ ") + x + "\n";
   if (!r.vrij_vanaf.IsEmpty()) red += U("→ weer mogelijk vanaf ") + r.vrij_vanaf;
+  // stremmingen op de route (een deel van de reisperiode): bovenaan melden
+  for (const auto& o : r.objecten) {
+    if (o.km < m_km) continue;
+    for (const auto& n : o.nts)
+      if (n.stremming && n.ernst == 2) {
+        red += (red.IsEmpty() || red.EndsWith("\n") ? "" : "\n") + (U("⚠ ") + o.naam + U(": ") + n.tekst) + "\n";
+        break;
+      }
+  }
   red.Trim();
   if (red != m_redenen->GetLabel() || m_redenen->IsShown() == red.IsEmpty()) {
     m_redenen->SetLabel(red);
@@ -641,8 +663,31 @@ void RoutePaneel::SelecteerSector(int index) {
 
 void RoutePaneel::ZetGegevensStatus(const wxString& tekst, bool bezig) {
   m_gegevens_bezig = bezig;
-  m_gegevens_status->SetLabel(tekst + U(" · hulpmiddel, geen navigatiemiddel"));
-  m_gegevens_status->SetToolTip(tekst + U("\nGegevens: Rijkswaterstaat (CC0)"));
+  m_gegevens_tekst = tekst;
+  ToonDataStatus();
+}
+
+void RoutePaneel::ZetBerichtenStatus(const wxString& tekst, bool bezig) {
+  m_berichten_bezig = bezig;
+  m_berichten_tekst = tekst;
+  ToonDataStatus();
+}
+
+// Onder de routes: hoe actueel de gegevens zijn (en wat er bezig is).
+void RoutePaneel::ToonDataStatus() {
+  wxString t = m_gegevens_tekst;
+  if (!m_berichten_tekst.IsEmpty()) t += (t.IsEmpty() ? "" : "\n") + m_berichten_tekst;
+  if (m_data_status) {
+    m_data_status->Zet(t);
+    m_data_status->SetToolTip(U("Bronnen: Rijkswaterstaat vaarweggegevens (CC0) en "
+                                "scheepvaartberichten (vaarweginformatie.nl).\n"
+                                "Bijwerken via ⋯ › Gegevens bijwerken."));
+    if (m_plandeel) {
+      m_plandeel->Layout();
+      m_plandeel->FitInside();
+    }
+  }
+  if (m_gegevens_status) m_gegevens_status->SetToolTip(t);
 }
 
 void RoutePaneel::ToonSchip() {
@@ -666,7 +711,8 @@ void RoutePaneel::OnMeer(wxCommandEvent& e) {
   m.AppendSeparator();
   m.Append(ID_M_LAAD, U("Reis laden uit bestand…"));
   m.Append(ID_M_GPX, U("Route exporteren als GPX…"))->Enable(m_reis != nullptr);
-  m.Append(ID_M_BIJWERKEN, "Vaarweggegevens bijwerken")->Enable(!m_gegevens_bezig);
+  m.Append(ID_M_BIJWERKEN, U("Gegevens bijwerken (vaarwegen en berichten)"))
+      ->Enable(!m_gegevens_bezig || !m_berichten_bezig);
   m.Append(ID_M_LVBHB_BIJWERKEN, U("LVBHB-ligplekken bijwerken"));
   wxWindow* knop = dynamic_cast<wxWindow*>(e.GetEventObject());
   int keuze = GetPopupMenuSelectionFromUser(
@@ -918,6 +964,7 @@ void RoutePaneel::VulRoutekaarten() {
     for (size_t i = 0; i < m_reis->routes.size(); i++) {
       const Route& r = m_reis->routes[i];
       int actie = 0, kruip = 0, letop = 0, open = 0, sluizen = 0;
+      double extra = 0;
       for (const auto& o : r.objecten) {
         int c = ui::Categorie(o);
         if (c == 0) actie++;
@@ -925,9 +972,14 @@ void RoutePaneel::VulRoutekaarten() {
         if (c == 2) letop++;
         if (o.status == "open") open++;
         if (o.soort == "sluis") sluizen++;
+        extra += o.oponthoud_uur;
       }
       std::vector<std::pair<wxColour, wxString>> pt;
-      if (actie) pt.push_back({ui::ACTIE, wxString::Format("%d actie", actie)});
+      if (actie)
+        pt.push_back({ui::ACTIE, r.stremmingen > 0
+                                     ? wxString::Format(U("%d actie, waarvan %d stremming%s"), actie,
+                                                        r.stremmingen, r.stremmingen > 1 ? "en" : "")
+                                     : wxString::Format("%d actie", actie)});
       if (kruip) pt.push_back({ui::KRUIP, wxString::Format("%d kruiphoogte", kruip)});
       if (letop) pt.push_back({ui::LETOP, wxString::Format("%d let op", letop)});
       pt.push_back({ui::DOORVAART, wxString::Format("%d bruggen open", open)});
@@ -939,7 +991,7 @@ void RoutePaneel::VulRoutekaarten() {
       }
       int ri = (int)i;
       auto* k = new ui::RouteKaart(m_plandeel, wxString::Format("Route %c", char('A' + i)),
-                                   Afstand(r.km) + U(" · ") + Vaartijd(r.km, open, sluizen), pt,
+                                   Afstand(r.km) + U(" · ") + Vaartijd(r.km, open, sluizen, extra), pt,
                                    rood, [this, ri] { KiesRoute(ri); },
                                    [this, ri] { StartRoute(ri); });
       m_kaarten.push_back(k);
@@ -950,6 +1002,10 @@ void RoutePaneel::VulRoutekaarten() {
   }
   m_start->ZetTekst(wxString::Format("Start route %c", char('A' + m_route)));
   m_start->Show(er_zijn);
+  wxString af;
+  if (m_reis)
+    for (const auto& a : m_reis->afgevallen) af += (af.IsEmpty() ? "" : "\n") + a;
+  if (m_afgevallen) m_afgevallen->Zet(af);
   m_plandeel->Layout();
   m_plandeel->FitInside();
 }

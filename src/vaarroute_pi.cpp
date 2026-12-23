@@ -122,7 +122,26 @@ int VaarroutePi::Init() {
   lf.AppendDir("lvbhb");
   m_lvbhb.reset(new Lvbhb(lf.GetPath()));
   m_lvbhb->Laad();
-  m_lvbhb->wacht = [this] { return m_gegevens && m_gegevens->Bezig(); };
+  m_lvbhb->wacht = [this] {
+    return (m_gegevens && m_gegevens->Bezig()) || (m_nts_ophalen && m_nts_ophalen->Bezig());
+  };
+  wxFileName nf(prive, "");
+  nf.AppendDir("plugins");
+  nf.AppendDir("vaarroute_pi");
+  nf.AppendDir("nts");
+  m_nts_ophalen.reset(new NtsOphalen(nf.GetPath()));
+  m_nts_ophalen->wacht = [this] { return m_gegevens && m_gegevens->Bezig(); };
+  m_nts_ophalen->melding = [this](const wxString& tekst, bool klaar, bool vernieuwd) {
+    if (!m_paneel) return;
+    if (klaar && vernieuwd) {
+      LeesBerichten();
+    } else if (klaar) {
+      m_paneel->ZetBerichtenStatus(tekst + (m_berichten ? U(" · ") + BerichtenStatus() : wxString()), false);
+    } else {
+      m_paneel->ZetBerichtenStatus(tekst, true);
+    }
+  };
+  LeesBerichten();
   m_lvbhb->gewijzigd = [this] {
     Herteken();
     LigplekVenster::WerkBij();
@@ -134,7 +153,7 @@ int VaarroutePi::Init() {
   if (m_gegevens->Compleet()) LaadNetwerk();
   if (m_paneel) {
     wxDateTime t = m_gegevens->LaatsteControle();
-    m_paneel->ZetGegevensStatus(t.IsValid() ? U("Vaarweggegevens aanwezig")
+    m_paneel->ZetGegevensStatus(t.IsValid() ? U("Vaarweggegevens van ") + Datum(t)
                                             : U("Nog geen vaarweggegevens"),
                                 false);
   }
@@ -142,6 +161,7 @@ int VaarroutePi::Init() {
   Bind(wxEVT_TIMER, [this](wxTimerEvent&) {
     if (m_gegevens) m_gegevens->Controleer(false);
     if (m_lvbhb) m_lvbhb->Controleer(false);
+    if (m_nts_ophalen) m_nts_ophalen->Controleer(false);
   }, m_start_timer.GetId());
   m_start_timer.StartOnce(15000);
 
@@ -158,8 +178,15 @@ bool VaarroutePi::DeInit() {
     m_lvbhb->Stop();
     m_lvbhb.reset();
   }
+  if (m_nts_ophalen) {
+    m_nts_ophalen->melding = nullptr;
+    m_nts_ophalen->Stop();
+  }
   if (m_laad.joinable()) m_laad.join();
+  if (m_nts_lees.joinable()) m_nts_lees.join();
   DeletePendingEvents();
+  if (m_netwerk) m_netwerk->ZetBerichten(nullptr);
+  m_nts_ophalen.reset();
   for (int id : {m_menu_start, m_menu_via, m_menu_eind, m_menu_plek})
     if (id >= 0) RemoveCanvasContextMenuItem(id);
   if (m_gegevens) {
@@ -241,7 +268,42 @@ void VaarroutePi::SpringNaar(double lat, double lon, int object_index) {
 }
 
 void VaarroutePi::GegevensBijwerken() {
-  if (m_gegevens) m_gegevens->Controleer(true);
+  if (m_gegevens && !m_gegevens->Bezig()) m_gegevens->Controleer(true);
+  if (m_nts_ophalen) m_nts_ophalen->Controleer(true);  // wacht zelf tot de vaarweggegevens klaar zijn
+}
+
+wxString VaarroutePi::BerichtenStatus() const {
+  if (!m_berichten || !m_nts_ophalen) return U("Nog geen scheepvaartberichten");
+  wxDateTime t = m_nts_ophalen->LaatsteControle(), tot = m_nts_ophalen->Tot();
+  static const char* M[12] = {"jan", "feb", "mrt", "apr", "mei", "jun",
+                              "jul", "aug", "sep", "okt", "nov", "dec"};
+  wxString s = wxString::Format(U("%zu scheepvaartberichten"), m_berichten->Alle().size());
+  if (t.IsValid()) s += U(" van ") + Datum(t);
+  if (tot.IsValid()) s += wxString::Format(U(" · t/m %d %s"), tot.GetDay(), M[tot.GetMonth()]);
+  return s;
+}
+
+// Berichten op de achtergrond inlezen (paar honderd ms) en aan het netwerk geven.
+void VaarroutePi::LeesBerichten() {
+  if (m_nts_lees_bezig || !m_nts_ophalen) return;
+  if (m_nts_lees.joinable()) m_nts_lees.join();
+  m_nts_lees_bezig = true;
+  wxString map = m_nts_ophalen->Map();
+  m_nts_lees = std::thread([this, map] {
+    auto* b = new NtsBerichten;
+    bool ok = b->LeesMap(map);
+    if (ok) b->Opschonen();
+    CallAfter([this, b, ok] {
+      m_nts_lees_bezig = false;
+      if (ok) {
+        if (m_netwerk) m_netwerk->ZetBerichten(b);  // eerst omzetten, dan de oude weg
+        m_berichten.reset(b);
+      } else {
+        delete b;
+      }
+      if (m_paneel) m_paneel->ZetBerichtenStatus(BerichtenStatus(), false);
+    });
+  });
 }
 
 // Netwerk op de achtergrond inlezen (een paar seconden); daarna kan er gepland worden.
@@ -259,6 +321,7 @@ void VaarroutePi::LaadNetwerk() {
       m_laad_bezig = false;
       if (ok) {
         m_netwerk.reset(n);
+        m_netwerk->ZetBerichten(m_berichten.get());
         if (m_paneel) {
           m_paneel->ZetNetwerkStatus("");
           m_paneel->ZetVaarwegnamen(m_netwerk->Vaarwegnamen());
@@ -423,8 +486,15 @@ wxString VaarroutePi::Plan(const LL& van, const LL& naar, const std::vector<LL>&
   if (r.routes.empty()) return U("Geen route gevonden tussen deze punten.");
   r.kruissnelheid = m_schip.kruissnelheid;
   wxString waarschuwing;
+  if (!m_berichten) {
+    waarschuwing = U("Nog geen scheepvaartberichten: stremmingen zijn niet meegenomen.");
+  } else if (m_nts_ophalen && m_nts_ophalen->Tot().IsValid() && eind > m_nts_ophalen->Tot()) {
+    waarschuwing = U("Scheepvaartberichten zijn opgevraagd tot ") + m_nts_ophalen->Tot().FormatISODate() +
+                   U("; daarna niet meegenomen.");
+  }
+  if (m_nts_ophalen) m_nts_ophalen->Controleer(false);  // ouder dan een dag: op de achtergrond verversen
   if (dv > 1.0 || dn > 1.0)
-    waarschuwing = wxString::Format(U("Let op: %s ligt %.1f km van het vaarwegennet; de dichtstbijzijnde vaarweg is gebruikt."),
+    waarschuwing += (waarschuwing.IsEmpty() ? wxString() : wxString("\n")) + wxString::Format(U("Let op: %s ligt %.1f km van het vaarwegennet; de dichtstbijzijnde vaarweg is gebruikt."),
                                     dv > dn ? U("het startpunt") : U("het eindpunt"), std::max(dv, dn));
   // naam: de plek, anders de vaarweg (deel na de komma: "…, Neder-Rijn" -> "Neder-Rijn")
   auto vaarweg = [](wxString v) {

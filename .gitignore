@@ -5,3 +5,4 @@ opencpn-libs/
 .vs/
 tests/test_afsluiten
 tests/test_planner
+tests/test_nts

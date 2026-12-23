@@ -8,7 +8,7 @@ set(OCPN_BETA_REPO "opencpn/vaarroute-beta" CACHE STRING "Default repository for
 set(OCPN_RELEASE_REPO "opencpn/vaarroute-prod" CACHE STRING "Default repository for tagged builds")
 
 set(PKG_NAME vaarroute_pi)
-set(PKG_VERSION 0.7.4) # Major.Minor.Patch
+set(PKG_VERSION 0.8.0) # Major.Minor.Patch
 set(PKG_PRERELEASE "")
 
 set(DISPLAY_NAME Vaarroute)     # Dialogs, installer artifacts, ...
@@ -51,6 +51,10 @@ set(SRC
     src/ligplekvenster.cpp
     src/netwerk.h
     src/netwerk.cpp
+    src/nts.h
+    src/nts.cpp
+    src/nts_ophalen.h
+    src/nts_ophalen.cpp
 )
 
 set(PKG_API_LIB api-18)  # OpenCPN 5.8 en nieuwer
@@ -70,4 +74,8 @@ macro(add_plugin_libraries)
 
   add_subdirectory("${CMAKE_SOURCE_DIR}/opencpn-libs/plugin_dc")
   target_link_libraries(${PACKAGE_NAME} ocpn::plugin-dc)
+
+  if (WIN32)
+    target_link_libraries(${PACKAGE_NAME} winhttp)  # scheepvaartberichten ophalen
+  endif ()
 endmacro ()

@@ -24,6 +24,7 @@ jobs:
           make -C tests alle
           xvfb-run -a tests/test_afsluiten
           xvfb-run -a tests/test_planner
+          tests/test_nts
 
   windows:
     runs-on: windows-2022

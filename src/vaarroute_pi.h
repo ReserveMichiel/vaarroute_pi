@@ -15,6 +15,8 @@
 #include "plekken.h"
 #include "reizen.h"
 #include "lvbhb.h"
+#include "nts.h"
+#include "nts_ophalen.h"
 
 class RoutePaneel;
 class Gegevens;
@@ -141,6 +143,12 @@ private:
   std::unique_ptr<Plekken> m_plekken;
   std::unique_ptr<Reizen> m_reizen;
   std::unique_ptr<Lvbhb> m_lvbhb;
+  std::unique_ptr<NtsOphalen> m_nts_ophalen;
+  std::unique_ptr<NtsBerichten> m_berichten;
+  std::thread m_nts_lees;
+  bool m_nts_lees_bezig = false;
+  void LeesBerichten();
+  wxString BerichtenStatus() const;
   int m_kiezen = -1;  // kiezen op de kaart: 0 start, 1 via, 2 eind
   wxTimer m_start_timer;
 };

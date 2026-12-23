@@ -4,8 +4,17 @@
 
 #include <wx/string.h>
 #include <wx/arrstr.h>
+#include <algorithm>
 #include <utility>
 #include <vector>
+
+/// Een scheepvaartbericht (NtS) bij een object, zoals het in de lijst komt.
+struct NtsRegel {
+  int ernst = 0;  // 0 alleen bij openklappen, 1 let op, 2 actie, 3 blokkeert de hele reis
+  bool stremming = false;
+  wxString tekst;  // "Gestremd · wo 24 dec 07:00 – do 25 dec 16:00"
+  wxString nummer, wanneer, inhoud, bron, telefoon;
+};
 
 struct Object {
   double km = 0;
@@ -19,6 +28,14 @@ struct Object {
   wxString melding;
   wxArrayString wanneer;
   std::vector<std::pair<wxString, wxString>> kaart;  // objectkaart: label, waarde
+  std::vector<NtsRegel> nts;
+  double oponthoud_uur = 0;  // volgens berichten  // scheepvaartberichten in de reisperiode
+  /// Hoogste ernst van de berichten (-1: geen).
+  int NtsErnst() const {
+    int e = -1;
+    for (const auto& r : nts) e = std::max(e, r.ernst);
+    return e;
+  }
 
   /// Object waarbij de schipper iets moet doen of opletten.
   bool VraagtAandacht() const {
@@ -39,6 +56,8 @@ struct Route {
   wxString vrij_vanaf;
   /// Route die niet past: km waar hij vastloopt (eerste object dat niet past), anders -1.
   double vast_km = -1;
+  int stremmingen = 0;      // stremmingen of 'geen bediening' in een deel van de reisperiode
+  double oponthoud_uur = 0;  // oponthoud volgens berichten, telt mee in de vaartijd
   std::vector<Sector> marifoon;
   std::vector<Object> objecten;
   std::vector<std::pair<double, double>> lijn;  // lat, lon
@@ -58,6 +77,8 @@ struct Reis {
   wxString naam, start, eind, gemaakt, schip;
   double kruissnelheid = 6.0;  // knopen, voor de vaartijdschatting
   std::vector<Route> routes;
+  /// Routes die afvallen door een stremming over de hele reisperiode (uitleg).
+  wxArrayString afgevallen;
 
   bool Laad(const wxString& pad, wxString* fout);
 };

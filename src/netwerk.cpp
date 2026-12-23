@@ -439,6 +439,27 @@ bool Netwerk::Laad(const wxString& map, wxString* fout) {
     if (!s.polygonen.empty()) m_sectoren.push_back(s);
   }, nullptr);
 
+  // ISRS-codes (voor de scheepvaartberichten; optioneel)
+  m_isrs_code.clear();
+  m_code_vak.clear();
+  Features(map, "isrs", [&](wxJSONValue& p, wxJSONValue&) {
+    wxString c = Str(p["code"]);
+    if (!c.IsEmpty()) m_isrs_code[Id(p["id"])] = c;
+  }, nullptr);
+  auto code = [&](long isrs, long vak, int soort) {
+    auto it = m_isrs_code.find(isrs);
+    if (isrs && it != m_isrs_code.end()) m_code_vak.insert({it->second, {vak, soort, isrs}});
+  };
+  for (const auto& kv : m_bruggen)
+    for (const auto& b : kv.second) code(b.second.isrs, kv.first, 0);
+  for (const auto& kv : m_openingen)
+    for (const auto& g : kv.second)
+      for (const auto& o : g.second) code(o.isrs, kv.first, 1);
+  for (const auto& kv : m_sluizen)
+    for (const auto& b : kv.second) code(b.second.isrs, kv.first, 2);
+  for (const auto& kv : m_kolken)
+    for (const auto& k : kv.second) code(k.isrs, kv.first, 3);
+
   // bedieningstijden (dataservice; optioneel)
   m_regimes.clear();
   for (int pagina = 0;; pagina++) {
@@ -831,8 +852,8 @@ long Netwerk::ViaKnoop(long a, const wxString& naam, const std::set<long>& toege
 
 std::vector<Gevonden> Netwerk::Routes(const LL& van, const LL& naar, const Schip& s,
                                       const std::vector<LL>& via,
-                                      const wxArrayString& via_vaarweg, int n,
-                                      bool filter) const {
+                                      const wxArrayString& via_vaarweg, int n, bool filter,
+                                      const std::map<long, std::vector<Punt>>* blok) const {
   // beoordeling van alle vakken voor dit schip
   std::unordered_map<long, std::pair<bool, std::vector<Punt>>> oordeel;
   std::unordered_map<long, double> extra;
@@ -840,6 +861,36 @@ std::vector<Gevonden> Netwerk::Routes(const LL& van, const LL& naar, const Schip
   for (const auto& kv : m_vak) {
     auto& o = oordeel[kv.first];
     Beoordeel(kv.second, s, &o.first, &o.second);
+    if (blok) {  // de hele reisperiode dicht volgens een scheepvaartbericht
+      auto b = blok->find(kv.first);
+      if (b != blok->end()) {
+        // is q (een punt op het vak) het object van bericht-punt p?
+        auto zelfde = [](const Punt& q, const Punt& p) {
+          if (!p.isrs) return false;
+          if (q.isrs == p.isrs || (q.object && q.object->isrs == p.isrs)) return true;
+          for (const Opening* op : q.openingen)
+            if (op->isrs == p.isrs) return true;
+          for (const Kolk* k : q.kolken)
+            if (k->isrs == p.isrs) return true;
+          return false;
+        };
+        for (const auto& p : b->second) {
+          bool moet_open = p.isrs == 0, al = false;
+          for (const auto& q : o.second)
+            if (zelfde(q, p)) moet_open |= q.status == Punt::MOET_OPEN;
+          // 'geen bediening' van een brug telt alleen als die voor dit schip open moet
+          if (p.type == "NOSERV" && p.soort == Punt::BRUG && !moet_open) continue;
+          o.first = false;
+          for (auto& q : o.second)  // het object zelf staat er al: dat blokkeert nu
+            if (zelfde(q, p)) {
+              q.status = Punt::BLOKKEERT;
+              q.reden = p.reden;
+              al = true;
+            }
+          if (!al) o.second.push_back(p);
+        }
+      }
+    }
     int open = 0, onbekend = 0;
     for (const auto& p : o.second) {
       if (p.status == Punt::MOET_OPEN) open++;
@@ -1375,9 +1426,34 @@ Reis Netwerk::Plan(const LL& van, const LL& naar, const Schip& s, const std::vec
   reis.schip = Getal(s.lengte, 2) + maal + Getal(s.breedte, 2) + maal + Getal(s.hoogte, 2) + " m";
   if (s.KanStrijken()) reis.schip += " (kruiphoogte " + Getal(s.Laagst(), 2) + " m)";
 
-  std::vector<Gevonden> alle = Routes(van, naar, s, via, via_vaarweg, 3, true);
+  // reisperiode, voor de scheepvaartberichten
+  wxDateTime eerste, laatste;
+  if (!eerste.ParseISODate(start)) eerste = wxDateTime::Today();
+  if (!laatste.ParseISODate(eind)) laatste = eerste;
+  std::map<long, std::vector<Punt>> blok = NtsBlokkades(s, eerste, laatste);
+
+  std::vector<Gevonden> alle = Routes(van, naar, s, via, via_vaarweg, 3, true, &blok);
   // Geen enkele route past: dan de kortste tonen, met wat er blokkeert.
-  if (alle.empty()) alle = Routes(van, naar, s, via, via_vaarweg, 1, false);
+  if (alle.empty()) alle = Routes(van, naar, s, via, via_vaarweg, 1, false, &blok);
+  // valt de beste route zonder berichten af door een stremming? Dat uitleggen.
+  if (!blok.empty()) {
+    std::vector<Gevonden> zonder = Routes(van, naar, s, via, via_vaarweg, 1, true);
+    std::set<long> gekozen;
+    for (const auto& g : alle) gekozen.insert(g.vakken.begin(), g.vakken.end());
+    if (!zonder.empty()) {
+      std::set<wxString> gemeld;
+      for (long vid : zonder[0].vakken) {
+        auto b = blok.find(vid);
+        if (b == blok.end() || gekozen.count(vid)) continue;
+        for (const auto& p : b->second) {
+          if (!gemeld.insert(p.naam).second) continue;
+          wxString vw = Vaarwegnaam(vid);
+          reis.afgevallen.Add(U("Een route ") + (vw == "vaarweg" ? wxString() : U("over ") + vw + " ") +
+                              U("valt af: ") + p.naam + " " + p.reden + ".");
+        }
+      }
+    }
+  }
 
   for (const auto& g : alle) {
     Route r;
@@ -1439,7 +1515,9 @@ Reis Netwerk::Plan(const LL& van, const LL& naar, const Schip& s, const std::vec
       }
       if (p.status == Punt::BLOKKEERT) {
         o.laag = 1;
-        if (p.soort == Punt::BRUG) {
+        if (!p.reden.IsEmpty() && p.soort == Punt::BRUG) {
+          o.melding = p.reden;
+        } else if (p.soort == Punt::BRUG) {
           wxString d;
           if (p.hoogte >= 0 && p.hoogte < s.Laagst() + s.marge_hoogte)
             d = "doorvaarthoogte " + G(p.hoogte) + " m, nodig " + G(s.Laagst() + s.marge_hoogte) +
@@ -1453,7 +1531,7 @@ Reis Netwerk::Plan(const LL& van, const LL& naar, const Schip& s, const std::vec
                                               U(" × ") + G(s.breedte) + " m"
                                         : p.reden;
         } else {
-          o.melding = "te klein voor dit schip";
+          o.melding = p.reden.IsEmpty() ? wxString("te klein voor dit schip") : p.reden;
         }
         if (redenen < 3)
           r.redenen.Add(o.naam + ": " + o.melding);
@@ -1477,6 +1555,7 @@ Reis Netwerk::Plan(const LL& van, const LL& naar, const Schip& s, const std::vec
       }
       ObjectKaart(p, &o);
       if (p.status == Punt::MOET_OPEN || p.soort == Punt::SLUIS) Bediening(p, start, eind, &o);
+      NtsBijObject(p, &o, &r, s, eerste, laatste);
       r.objecten.push_back(o);
     }
     if (meer) r.redenen.Add(wxString::Format("en nog %d andere", meer));
@@ -1487,6 +1566,7 @@ Reis Netwerk::Plan(const LL& van, const LL& naar, const Schip& s, const std::vec
     }
     std::stable_sort(r.objecten.begin(), r.objecten.end(),
                      [](const Object& a, const Object& b) { return a.km < b.km; });
+    NtsTrajecten(&r, s, eerste, laatste);
     // waar de route vastloopt: het eerste object dat niet past
     for (const auto& o : r.objecten)
       if (o.status == "blokkeert") {
@@ -1500,4 +1580,266 @@ Reis Netwerk::Plan(const LL& van, const LL& naar, const Schip& s, const std::vec
     return a.km < b.km;
   });
   return reis;
+}
+
+// ---------------------------------------------------------------------------
+// Scheepvaartberichten
+
+wxString Netwerk::IsrsCode(long isrs) const {
+  auto it = m_isrs_code.find(isrs);
+  return it == m_isrs_code.end() ? wxString() : it->second;
+}
+
+namespace {
+
+wxString Schoon(wxString t) {
+  t.Replace("\r", " ");
+  t.Replace("\t", " ");
+  t.Replace("\n", " ");
+  while (t.Replace("  ", " ")) {
+  }
+  return t.Strip(wxString::both);
+}
+
+/// Wat een beperking voor dit schip betekent.
+NtsRegel Oordeel(const NtsBericht& b, const NtsObject& obj, const NtsBeperking& l, const Schip& s,
+                 bool moet_open, bool sluis, int dekking) {
+  NtsRegel r;
+  r.nummer = b.nummer;
+  r.wanneer = NtsWanneer(l);
+  r.inhoud = Schoon(b.inhoud);
+  r.bron = b.bron;
+  r.telefoon = b.telefoon;
+  double m = l.waarde >= 0 && (l.eenheid == "cm" || l.eenheid.IsEmpty()) ? l.waarde / 100.0 : l.waarde;
+  wxString t;
+  bool blokkeert = false;
+  int ernst = 0;
+  auto maat = [&](const char* wat, double nodig) {
+    t = wxString(wat) + " " + G(m) + " m";
+    if (m >= 0 && m < nodig) {
+      t += ", nodig " + G(nodig) + " m";
+      blokkeert = true;
+    }
+  };
+  const wxString& c = l.code;
+  if (c == "OBSTRU") {
+    if (obj.soort == "LKB") {
+      t = U("Eén kolk gestremd");
+      ernst = 1;
+    } else {
+      t = "Gestremd";
+      blokkeert = true;
+    }
+  } else if (c == "PAROBS") {
+    t = "Gedeeltelijk gestremd";
+    ernst = 1;
+  } else if (c == "NOSERV") {
+    t = "Geen bediening";
+    if (moet_open || sluis) blokkeert = true;
+  } else if (c == "DELAY") {
+    t = "Oponthoud";
+    if (l.waarde > 0 && l.eenheid == "h") t += " max. " + G(l.waarde) + (l.waarde == 1 ? " uur" : " uur");
+    ernst = 1;
+  } else if (c == "CAUTIO") {
+    t = "Voorzichtig varen";
+    ernst = 1;
+  } else if (c == "WAVWAS") {
+    t = "Hinderlijke waterbeweging";
+    ernst = 1;
+  } else if (c == "CLEHEI") {
+    maat("Doorvaarthoogte", s.Laagst() + s.marge_hoogte);
+  } else if (c == "CLEWID") {
+    maat("Doorvaartbreedte", s.breedte + s.marge_breedte);
+  } else if (c == "VESBRE") {
+    maat("Max. scheepsbreedte", s.breedte);
+  } else if (c == "VESLEN" || c == "AVALEN") {
+    maat(c == "VESLEN" ? "Max. scheepslengte" : "Beschikbare lengte", s.lengte);
+  } else if ((c == "AVADEP" || c == "LEADEP") && l.indicatie == "RED") {
+    t = "Minder diepte";
+    if (m > 0) t += U(": ") + G(m) + " m minder dan normaal";
+    ernst = 1;
+  } else if ((c == "AVADEP" || c == "LEADEP") && m > 0 && m > 20) {
+    t = "Diepte t.o.v. referentievlak " + G(m) + " m";  // bv. NAP
+  } else if (c == "VESDRA" || c == "AVADEP" || c == "LEADEP") {
+    maat(c == "VESDRA" ? "Max. diepgang" : "Beschikbare diepte", s.diepgang);
+  } else {
+    static const std::pair<const char*, const char*> N[] = {
+        {"SERVIC", "Aangepaste bediening"}, {"NOLIM", "Mededeling"},
+        {"SPEED", "Snelheidsbeperking"},    {"NOMOOR", "Niet afmeren"},
+        {"ANCHOR", "Niet ankeren"},         {"PASSIN", "Niet passeren"},
+        {"OVRTAK", "Niet oplopen"},         {"NOSHORE", "Niet aan wal"}};
+    t = c;
+    for (const auto& n : N)
+      if (c == n.first) t = U(n.second);
+  }
+  if (blokkeert) {
+    ernst = dekking >= 2 ? 3 : 2;
+    r.stremming = true;
+  }
+  r.ernst = ernst;
+  r.tekst = t + (r.wanneer.IsEmpty() ? wxString() : U(" · ") + r.wanneer);
+  return r;
+}
+
+/// Afstand (km) van een punt tot de lijn van een vak.
+double AfstandTotLijn(const std::vector<LL>& lijn, double lat, double lon) {
+  double kx = 111.32 * std::cos(lat * M_PI / 180), ky = 110.57, beste = 1e9;
+  for (size_t i = 0; i + 1 < lijn.size(); i++) {
+    double ax = (lijn[i].lon - lon) * kx, ay = (lijn[i].lat - lat) * ky;
+    double bx = (lijn[i + 1].lon - lon) * kx, by = (lijn[i + 1].lat - lat) * ky;
+    double dx = bx - ax, dy = by - ay, l2 = dx * dx + dy * dy;
+    double t = l2 > 0 ? std::max(0.0, std::min(1.0, -(ax * dx + ay * dy) / l2)) : 0;
+    double x = ax + t * dx, y = ay + t * dy;
+    beste = std::min(beste, std::sqrt(x * x + y * y));
+  }
+  return beste;
+}
+
+}  // namespace
+
+std::map<long, std::vector<Punt>> Netwerk::NtsBlokkades(const Schip& s, const wxDateTime& eerste,
+                                                        const wxDateTime& laatste) const {
+  std::map<long, std::vector<Punt>> uit;
+  if (!m_nts) return uit;
+  for (const auto& b : m_nts->Alle())
+    for (const auto& obj : b.objecten)
+      for (const auto& l : obj.beperkingen) {
+        if (NtsDekking(l, eerste, laatste) < 2) continue;
+        // kan dit het hele object dichtzetten? ('geen bediening': zie Routes)
+        NtsRegel r = Oordeel(b, obj, l, s, true, true, 2);
+        if (r.ernst < 3) continue;
+        Punt p;
+        p.status = Punt::BLOKKEERT;
+        p.naam = obj.naam.IsEmpty() ? obj.vaarweg : obj.naam;
+        p.reden = r.tekst.Lower().Left(1) + r.tekst.Mid(1) + " (bericht " + b.nummer + ")";
+        p.type = l.code == "NOSERV" ? "NOSERV" : wxString();
+        std::map<long, long> vakken;  // vak -> isrs-id van het object in de vaarweggegevens
+        if (!obj.traject) {
+          for (const auto& code : obj.isrs) {
+            auto rng = m_code_vak.equal_range(code);
+            for (auto it = rng.first; it != rng.second; ++it) {
+              vakken[it->second.vak] = it->second.isrs;
+              p.soort = it->second.soort >= 2 ? Punt::SLUIS : Punt::BRUG;
+            }
+          }
+        } else {
+          p.soort = Punt::TRAJECT;
+          for (const auto& pl : obj.plekken)
+            for (const auto& kv : m_vak)
+              if (AfstandTotLijn(kv.second.lijn, pl.lat, pl.lon) < 0.15) vakken[kv.first] = 0;
+        }
+        if (!obj.plekken.empty()) p.xy = LL{obj.plekken[0].lon, obj.plekken[0].lat};
+        for (const auto& [v, isrs] : vakken) {
+          Punt q = p;
+          q.vak = v;
+          q.isrs = isrs;
+          if (q.xy.lat == 0 && m_vak.count(v)) q.xy = m_vak.at(v).lijn[m_vak.at(v).lijn.size() / 2];
+          uit[v].push_back(q);
+        }
+      }
+  return uit;
+}
+
+void Netwerk::NtsBijObject(const Punt& p, Object* o, Route* r, const Schip& s,
+                           const wxDateTime& eerste, const wxDateTime& laatste) const {
+  if (!m_nts) return;
+  std::set<wxString> codes;
+  auto voeg = [&](long isrs) {
+    wxString c = IsrsCode(isrs);
+    if (!c.IsEmpty()) codes.insert(c);
+  };
+  voeg(p.isrs);
+  if (p.object) voeg(p.object->isrs);
+  for (const Opening* op : p.openingen) voeg(op->isrs);
+  for (const Kolk* k : p.kolken) voeg(k->isrs);
+  bool moet_open = p.status == Punt::MOET_OPEN, sluis = p.soort == Punt::SLUIS;
+  std::set<std::pair<wxString, wxString>> gezien;
+  double uur = 0;
+  for (const auto& code : codes)
+    for (const auto& [b, obj] : m_nts->Voor(code))
+      for (const auto& l : obj->beperkingen) {
+        int dekking = NtsDekking(l, eerste, laatste);
+        if (dekking == 0) continue;
+        if (!gezien.insert({b->nummer, l.code}).second) continue;
+        NtsRegel regel = Oordeel(*b, *obj, l, s, moet_open, sluis, dekking);
+        o->nts.push_back(regel);
+        if (l.code == "DELAY" && l.waarde > 0 && l.eenheid == "h") uur = std::max(uur, l.waarde);
+      }
+  if (o->nts.empty()) return;
+  std::stable_sort(o->nts.begin(), o->nts.end(),
+                   [](const NtsRegel& a, const NtsRegel& b) { return a.ernst > b.ernst; });
+  const NtsRegel& eerst = o->nts.front();
+  if (eerst.ernst >= 2) {
+    o->laag = 1;
+    if (!o->melding.Contains(eerst.nummer))
+      o->melding = eerst.tekst + (o->melding.IsEmpty() ? wxString() : U(" · ") + o->melding);
+    if (eerst.stremming && eerst.ernst == 2) r->stremmingen++;
+  } else if (eerst.ernst == 1) {
+    if (o->laag == 0) o->laag = 2;
+    if (o->melding.IsEmpty()) o->melding = eerst.tekst;
+  }
+  o->oponthoud_uur = uur;
+  r->oponthoud_uur += uur;
+}
+
+void Netwerk::NtsTrajecten(Route* r, const Schip& s, const wxDateTime& eerste,
+                           const wxDateTime& laatste) const {
+  if (!m_nts || r->lijn.size() < 2) return;
+  bool toegevoegd = false;
+  std::map<wxString, size_t> per_bericht;  // één regel per bericht
+  for (const auto& [b, obj] : m_nts->Trajecten()) {
+    // ligt het stuk langs de route?
+    double km = -1, lat = 0, lon = 0;
+    for (const auto& pl : obj->plekken) {
+      double d = 99, k = r->KmLangsRoute(pl.lat, pl.lon, &d);
+      if (d < 0.3 && (km < 0 || k < km)) {
+        km = k;
+        lat = pl.lat;
+        lon = pl.lon;
+      }
+    }
+    if (km < 0) continue;
+    Object o;
+    o.km = km;
+    o.lat = lat;
+    o.lon = lon;
+    o.soort = "traject";
+    o.status = "vrij";
+    o.naam = obj->naam;
+    if (!obj->vaarweg.IsEmpty() && !obj->naam.Contains(obj->vaarweg))
+      o.naam = obj->vaarweg + (obj->naam.IsEmpty() ? wxString() : U(" · ") + obj->naam);
+    std::set<wxString> gezien;
+    for (const auto& l : obj->beperkingen) {
+      int dekking = NtsDekking(l, eerste, laatste);
+      if (dekking == 0 || !gezien.insert(l.code).second) continue;
+      NtsRegel regel = Oordeel(*b, *obj, l, s, false, false, dekking);
+      if (regel.ernst >= 1) o.nts.push_back(regel);  // alleen-informatie: geen eigen regel
+    }
+    if (o.nts.empty()) continue;
+    auto al = per_bericht.find(b->nummer);
+    if (al != per_bericht.end()) {  // ander stuk van hetzelfde bericht: vroegste plek houden
+      Object& eerder = r->objecten[al->second];
+      if (km < eerder.km) {
+        eerder.km = km;
+        eerder.lat = lat;
+        eerder.lon = lon;
+      }
+      continue;
+    }
+    std::stable_sort(o.nts.begin(), o.nts.end(),
+                     [](const NtsRegel& a, const NtsRegel& c) { return a.ernst > c.ernst; });
+    o.laag = o.nts.front().ernst >= 2 ? 1 : 2;
+    o.melding = o.nts.front().tekst;
+    if (o.nts.front().stremming && o.nts.front().ernst == 2) r->stremmingen++;
+    for (const auto& l : obj->beperkingen)
+      if (l.code == "DELAY" && l.waarde > 0 && l.eenheid == "h" && NtsDekking(l, eerste, laatste))
+        o.oponthoud_uur += l.waarde;
+    r->oponthoud_uur += o.oponthoud_uur;
+    per_bericht[b->nummer] = r->objecten.size();
+    r->objecten.push_back(o);
+    toegevoegd = true;
+  }
+  if (toegevoegd)
+    std::stable_sort(r->objecten.begin(), r->objecten.end(),
+                     [](const Object& a, const Object& b) { return a.km < b.km; });
 }

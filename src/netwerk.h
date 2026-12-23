@@ -17,6 +17,7 @@
 #include <wx/datetime.h>
 #include <wx/string.h>
 
+#include "nts.h"
 #include "reis.h"
 
 struct LL {
@@ -123,9 +124,17 @@ public:
   size_t AantalRegimes() const { return m_regimes.size(); }
 
   /// Tot n verschillende routes. via: tussenpunten; via_vaarweg: namen.
+  /// blok: vakken die door een scheepvaartbericht de hele reisperiode dicht
+  /// zijn, met de punten die dat uitleggen.
   std::vector<Gevonden> Routes(const LL& van, const LL& naar, const Schip& s,
                                const std::vector<LL>& via, const wxArrayString& via_vaarweg,
-                               int n = 3, bool filter = true) const;
+                               int n = 3, bool filter = true,
+                               const std::map<long, std::vector<Punt>>* blok = nullptr) const;
+
+  /// Scheepvaartberichten die bij het plannen worden meegenomen (of geen).
+  void ZetBerichten(const NtsBerichten* nts) { m_nts = nts; }
+  /// ISRS-code van een object (id uit FIS), of leeg.
+  wxString IsrsCode(long isrs) const;
 
   /// Volledige planning als Reis (zoals de plugin hem toont).
   Reis Plan(const LL& van, const LL& naar, const Schip& s, const std::vector<LL>& via,
@@ -145,6 +154,15 @@ private:
   std::unordered_map<long, double> Afstanden(long a, const std::set<long>& toegestaan) const;
   std::set<long> VaarwegVakken(const wxString& naam) const;
   long ViaKnoop(long a, const wxString& naam, const std::set<long>& toegestaan) const;
+  /// Vakken die een bericht de hele periode dichtzet (stremming, te laag, …).
+  std::map<long, std::vector<Punt>> NtsBlokkades(const Schip& s, const wxDateTime& eerste,
+                                                 const wxDateTime& laatste) const;
+  /// Berichten bij één object van de route zetten.
+  void NtsBijObject(const Punt& p, Object* o, Route* r, const Schip& s, const wxDateTime& eerste,
+                    const wxDateTime& laatste) const;
+  /// Berichten over stukken vaarweg langs de route als eigen regels toevoegen.
+  void NtsTrajecten(Route* r, const Schip& s, const wxDateTime& eerste,
+                    const wxDateTime& laatste) const;
   std::vector<Sector> SectorenLangs(const std::vector<LL>& lijn) const;
   void ObjectKaart(const Punt& p, Object* o) const;
   void Bediening(const Punt& p, const wxString& start, const wxString& eind, Object* o) const;
@@ -164,6 +182,15 @@ private:
   std::unordered_map<long, wxArrayString> m_vhf;                // parentid -> kanalen
   std::vector<Sectorvlak> m_sectoren;
   std::unordered_map<long, Regime> m_regimes;  // operatingtimesid -> regime
+  std::unordered_map<long, wxString> m_isrs_code;  // isrs-id -> ISRS-code
+  /// ISRS-code -> (vak, soort: 0 brug, 1 opening, 2 sluis, 3 kolk)
+  struct CodeVak {
+    long vak;
+    int soort;  // 0 brug, 1 opening, 2 sluis, 3 kolk
+    long isrs;
+  };
+  std::multimap<wxString, CodeVak> m_code_vak;
+  const NtsBerichten* m_nts = nullptr;
 };
 
 double Haversine(const LL& a, const LL& b);

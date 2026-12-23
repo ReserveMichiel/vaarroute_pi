@@ -56,6 +56,7 @@ public:
   void SelecteerSector(int index);
   int GekozenSector() const { return m_gekozen_sector; }
   void ZetGegevensStatus(const wxString& tekst, bool bezig);
+  void ZetBerichtenStatus(const wxString& tekst, bool bezig);
 
   // plannen
   /// soort 0 = start, 1 = via, 2 = eind (rechts klikken of kiezen op de kaart).
@@ -88,7 +89,7 @@ private:
   void WerkAfstandenBij();
   void ControleerScroll();
   wxString TijdTot(double km) const;
-  wxString Vaartijd(double km, int bruggen, int sluizen) const;
+  wxString Vaartijd(double km, int bruggen, int sluizen, double extra_uur = 0) const;
 
   void ToonPlannen(bool tonen);
   void VulPlandeel();
@@ -135,7 +136,11 @@ private:
   ui::ObjectLijst* m_lijst = nullptr;
   // voet
   wxStaticText *m_schip_label = nullptr, *m_gegevens_status = nullptr;
-  bool m_gegevens_bezig = false;
+  bool m_gegevens_bezig = false, m_berichten_bezig = false;
+  wxString m_gegevens_tekst, m_berichten_tekst;
+  ui::Tekst* m_data_status = nullptr;
+  ui::Tekst* m_afgevallen = nullptr;
+  void ToonDataStatus();
 
   // planscherm
   wxScrolledWindow* m_plandeel = nullptr;
