@@ -24,6 +24,75 @@ extern "C" DECL_EXP opencpn_plugin* create_pi(void* ppimgr) { return new Vaarrou
 extern "C" DECL_EXP void destroy_pi(opencpn_plugin* p) { delete p; }
 
 namespace {
+
+/// Een lijn over de kaart tekenen, veilig. Elk stuk wordt in dubbele precisie
+/// omgerekend en bijgesneden tot een ruim kader om het scherm; punten die OpenCPN
+/// niet kan omrekenen worden overgeslagen. Zo kunnen er nooit lijnen 'naar
+/// oneindig' over de kaart schieten, ook niet ver ingezoomd.
+void Polylijn(piDC& dc, PlugIn_ViewPort* vp, const std::vector<std::pair<double, double>>& lls) {
+  const double W = std::max(1, vp->pix_width), H = std::max(1, vp->pix_height);
+  const double x0 = -W, x1 = 2 * W, y0 = -H, y1 = 2 * H;
+  std::vector<wxPoint> run;
+  auto teken = [&]() {
+    if (run.size() >= 2) dc.DrawLines((int)run.size(), run.data());
+    run.clear();
+  };
+  // NB: uitgezoomd vallen veel routepunten op dezelfde pixel; die worden hieronder
+  // samengevoegd, anders geeft piDC (OpenGL, dikke lijn) lange strepen over de kaart.
+  auto naar = [](double x, double y) { return wxPoint((int)std::lround(x), (int)std::lround(y)); };
+  bool vorige_ok = false;
+  wxPoint2DDouble a;
+  for (const auto& ll : lls) {
+    wxPoint2DDouble b;
+    bool ok = std::isfinite(ll.first) && std::isfinite(ll.second) && std::fabs(ll.first) <= 85 &&
+              std::fabs(ll.second) <= 180;
+    if (ok) {
+      GetDoubleCanvasPixLL(vp, &b, ll.first, ll.second);
+      ok = std::isfinite(b.m_x) && std::isfinite(b.m_y) && std::fabs(b.m_x) < 1e8 &&
+           std::fabs(b.m_y) < 1e8;
+    }
+    if (!ok) {
+      teken();
+      vorige_ok = false;
+      continue;
+    }
+    if (vorige_ok) {
+      // Liang-Barsky: stuk a-b bijsnijden tot het kader
+      double dx = b.m_x - a.m_x, dy = b.m_y - a.m_y, t0 = 0, t1 = 1;
+      bool zichtbaar = true;
+      const double pp[4] = {-dx, dx, -dy, dy};
+      const double qq[4] = {a.m_x - x0, x1 - a.m_x, a.m_y - y0, y1 - a.m_y};
+      for (int k = 0; k < 4 && zichtbaar; k++) {
+        if (pp[k] == 0) {
+          if (qq[k] < 0) zichtbaar = false;
+        } else {
+          double t = qq[k] / pp[k];
+          if (pp[k] < 0) {
+            if (t > t1) zichtbaar = false; else if (t > t0) t0 = t;
+          } else {
+            if (t < t0) zichtbaar = false; else if (t < t1) t1 = t;
+          }
+        }
+      }
+      if (!zichtbaar) {
+        teken();
+      } else {
+        wxPoint pa = naar(a.m_x + t0 * dx, a.m_y + t0 * dy);
+        wxPoint pb = naar(a.m_x + t1 * dx, a.m_y + t1 * dy);
+        if (run.empty() || t0 > 0 || run.back() != pa) {
+          teken();
+          run.push_back(pa);
+        }
+        // geen stukken van lengte nul: dikke lijnen in OpenGL schieten daar uit de bocht
+        if (pb != run.back()) run.push_back(pb);
+        if (t1 < 1) teken();  // stuk verlaat het kader
+      }
+    }
+    a = b;
+    vorige_ok = true;
+  }
+  teken();
+}
 const char* PANEEL_NAAM = "VaarroutePaneel";
 
 wxString DataMap() {
@@ -788,16 +857,9 @@ void VaarroutePi::Teken(piDC& dc, PlugIn_ViewPort* vp, int canvas_ix) {
 
   // routelijnen: de andere routes dun, de gekozen route dik
   auto lijn = [&](const Route& ro, int dikte, const wxColour& kleur) {
-    std::vector<wxPoint> pts;
-    pts.reserve(ro.lijn.size());
-    for (const auto& ll : ro.lijn) {
-      wxPoint p;
-      GetCanvasPixLL(vp, &p, ll.first, ll.second);
-      pts.push_back(p);
-    }
-    if (pts.size() < 2) return;
+    if (ro.lijn.size() < 2) return;
     dc.SetPen(wxPen(kleur, dikte, wxPENSTYLE_SOLID));
-    dc.DrawLines((int)pts.size(), pts.data());
+    Polylijn(dc, vp, ro.lijn);
   };
   for (int k = 0; k < (int)m_reis.routes.size(); k++)
     if (k != ri) lijn(m_reis.routes[k], 2, wxColour(170, 165, 225));
@@ -807,18 +869,12 @@ void VaarroutePi::Teken(piDC& dc, PlugIn_ViewPort* vp, int canvas_ix) {
   } else {
     // past niet: tot het punt waar hij vastloopt gewoon, daarna rood
     auto stuk = [&](double a, double b, int dikte, const wxColour& kleur) {
-      std::vector<wxPoint> pts;
-      auto voeg = [&](const std::pair<double, double>& ll) {
-        wxPoint p;
-        GetCanvasPixLL(vp, &p, ll.first, ll.second);
-        pts.push_back(p);
-      };
-      voeg(r.PuntOpKm(a));
-      for (const auto& ll : r.Stuk(a, b)) voeg(ll);
-      voeg(r.PuntOpKm(b));
-      if (pts.size() < 2) return;
+      std::vector<std::pair<double, double>> lls;
+      lls.push_back(r.PuntOpKm(a));
+      for (const auto& ll : r.Stuk(a, b)) lls.push_back(ll);
+      lls.push_back(r.PuntOpKm(b));
       dc.SetPen(wxPen(kleur, dikte, wxPENSTYLE_SOLID));
-      dc.DrawLines((int)pts.size(), pts.data());
+      Polylijn(dc, vp, lls);
     };
     double eind = r.lijn_km.empty() ? r.km : r.lijn_km.back();
     stuk(0, r.vast_km, 4, wxColour(127, 119, 221));
@@ -880,18 +936,11 @@ void VaarroutePi::TekenSectoren(piDC& dc, PlugIn_ViewPort* vp, const Route& r, b
     if (!labels) {
       auto stuk = r.Stuk(sec.van_km, sec.tot_km);
       if (stuk.size() < 2) continue;
-      std::vector<wxPoint> pts;
-      pts.reserve(stuk.size());
-      for (const auto& ll : stuk) {
-        wxPoint p;
-        GetCanvasPixLL(vp, &p, ll.first, ll.second);
-        pts.push_back(p);
-      }
       wxColour kleur = s == gekozen ? wxColour(0, 120, 215)
                        : s % 2    ? wxColour(120, 172, 222)
                                   : wxColour(24, 95, 165);
       dc.SetPen(wxPen(kleur, s == gekozen ? 16 : 11, wxPENSTYLE_SOLID));
-      dc.DrawLines((int)pts.size(), pts.data());
+      Polylijn(dc, vp, stuk);
       continue;
     }
     auto ll = r.PuntOpKm(sec.van_km);
