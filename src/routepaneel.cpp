@@ -287,8 +287,12 @@ void RoutePaneel::BouwPlandeel(wxSizer* hoofd) {
   // wanneer
   g->Add(Label(p, "Wanneer"), 0, wxALIGN_CENTER_VERTICAL);
   auto* per = new wxBoxSizer(wxHORIZONTAL);
-  m_datum_van = new wxDatePickerCtrl(p, wxID_ANY);
-  m_datum_tot = new wxDatePickerCtrl(p, wxID_ANY);
+  // met een kalendertje dat openklapt (op Windows is draaiknopjes de standaard)
+  const long DATUMSTIJL = wxDP_DROPDOWN | wxDP_SHOWCENTURY;
+  m_datum_van = new wxDatePickerCtrl(p, wxID_ANY, wxDefaultDateTime, wxDefaultPosition,
+                                     wxDefaultSize, DATUMSTIJL);
+  m_datum_tot = new wxDatePickerCtrl(p, wxID_ANY, wxDefaultDateTime, wxDefaultPosition,
+                                     wxDefaultSize, DATUMSTIJL);
   for (auto* d : {m_datum_van, m_datum_tot}) {
     MaandAfgekort(d);
     d->SetMinSize(wxSize(FromDIP(60), -1));
