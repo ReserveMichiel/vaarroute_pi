@@ -47,7 +47,8 @@ wxString Pad(const wxString& map, const wxString& naam) {
 }  // namespace
 
 #ifdef __WXMSW__
-bool NtsPost(const wxString& url, const std::string& body, std::string* antwoord, wxString* fout) {
+static bool Verzoek(const wchar_t* methode, const wxString& url, const std::string& body,
+                    const wchar_t* kop, std::string* antwoord, wxString* fout) {
   URL_COMPONENTS u = {sizeof(u)};
   wchar_t host[256] = {0}, pad[1024] = {0};
   u.lpszHostName = host;
@@ -63,16 +64,15 @@ bool NtsPost(const wxString& url, const std::string& body, std::string* antwoord
   HINTERNET s = WinHttpOpen(L"vaarroute_pi", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
                             WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
   HINTERNET c = s ? WinHttpConnect(s, host, u.nPort, 0) : nullptr;
-  HINTERNET r = c ? WinHttpOpenRequest(c, L"POST", pad, nullptr, WINHTTP_NO_REFERER,
+  HINTERNET r = c ? WinHttpOpenRequest(c, methode, pad, nullptr, WINHTTP_NO_REFERER,
                                        WINHTTP_DEFAULT_ACCEPT_TYPES,
                                        u.nScheme == INTERNET_SCHEME_HTTPS ? WINHTTP_FLAG_SECURE : 0)
                   : nullptr;
   if (r) {
     WinHttpSetTimeouts(r, 15000, 15000, 30000, 60000);
-    const wchar_t* kop =
-        L"Content-Type: text/xml; charset=utf-8\r\nSOAPAction: \"http://www.ris.eu/nts.ms/get_messages\"\r\n";
-    if (WinHttpSendRequest(r, kop, (DWORD)-1L, (LPVOID)body.data(), (DWORD)body.size(),
-                           (DWORD)body.size(), 0) &&
+    if (WinHttpSendRequest(r, kop ? kop : WINHTTP_NO_ADDITIONAL_HEADERS, kop ? (DWORD)-1L : 0,
+                           body.empty() ? WINHTTP_NO_REQUEST_DATA : (LPVOID)body.data(),
+                           (DWORD)body.size(), (DWORD)body.size(), 0) &&
         WinHttpReceiveResponse(r, nullptr)) {
       DWORD code = 0, len = sizeof(code);
       WinHttpQueryHeaders(r, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
@@ -99,6 +99,16 @@ bool NtsPost(const wxString& url, const std::string& body, std::string* antwoord
   if (s) WinHttpCloseHandle(s);
   return ok;
 }
+
+bool NtsPost(const wxString& url, const std::string& body, std::string* antwoord, wxString* fout) {
+  return Verzoek(L"POST", url, body,
+                 L"Content-Type: text/xml; charset=utf-8\r\nSOAPAction: \"http://www.ris.eu/nts.ms/get_messages\"\r\n",
+                 antwoord, fout);
+}
+
+bool HttpGet(const wxString& url, std::string* antwoord, wxString* fout) {
+  return Verzoek(L"GET", url, std::string(), nullptr, antwoord, fout);
+}
 #else
 // Elders (ontwikkeling/test onder Linux): curl.
 bool NtsPost(const wxString& url, const std::string& body, std::string* antwoord, wxString* fout) {
@@ -120,6 +130,23 @@ bool NtsPost(const wxString& url, const std::string& body, std::string* antwoord
     *fout = wxString::Format("curl fout %d", rc);
   }
   wxRemoveFile(in);
+  wxRemoveFile(uit);
+  return ok;
+}
+
+bool HttpGet(const wxString& url, std::string* antwoord, wxString* fout) {
+  wxString uit = wxFileName::CreateTempFileName("get");
+  wxString cmd = "curl -s -f -L --max-time 300 -o \"" + uit + "\" \"" + url + "\"";
+  int rc = std::system(cmd.utf8_str());
+  bool ok = rc == 0;
+  if (ok) {
+    wxFFile f(uit, "rb");
+    wxFileOffset n = f.Length();
+    antwoord->assign(n > 0 ? (size_t)n : 0, '\0');
+    if (n > 0) f.Read(&(*antwoord)[0], n);
+  } else {
+    *fout = wxString::Format("curl fout %d", rc);
+  }
   wxRemoveFile(uit);
   return ok;
 }

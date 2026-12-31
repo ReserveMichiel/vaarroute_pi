@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cmath>
 #include <functional>
+#include <wx/dir.h>
 #include <queue>
 
 #include <wx/datetime.h>
@@ -270,7 +271,15 @@ double Haversine(const LL& a, const LL& b) {
 // ---------------------------------------------------------------------------
 // Inlezen
 
-bool Netwerk::Laad(const wxString& map, wxString* fout) {
+bool Netwerk::Laad(const wxString& map, wxString* fout, const wxString& extra) {
+  // elke laag uit de eigen map en, zo aanwezig, uit de extra map (EuRIS)
+  auto Alle = [&](const char* laag, const std::function<void(wxJSONValue&, wxJSONValue&)>& doe,
+                  wxString* f) {
+    bool ok = Features(map, laag, doe, f);
+    if (!extra.IsEmpty() && wxDirExists(extra)) Features(extra, laag, doe, nullptr);
+    return ok;
+  };
+  m_grens = 0;
   m_vak.clear();
   m_adj.clear();
   m_knoop.clear();
@@ -283,7 +292,7 @@ bool Netwerk::Laad(const wxString& map, wxString* fout) {
   m_vhf.clear();
   m_sectoren.clear();
 
-  bool ok = Features(map, "vaarwegvak", [&](wxJSONValue& p, wxJSONValue& g) {
+  bool ok = Alle("vaarwegvak", [&](wxJSONValue& p, wxJSONValue& g) {
     if (g.IsNull()) return;
     Vak v;
     v.id = Id(p["id"]);
@@ -293,6 +302,9 @@ bool Netwerk::Laad(const wxString& map, wxString* fout) {
     v.routeid = Id(p["routeid"]);
     v.kmb = Num(p["routekmbegin"], 0);
     v.kme = Num(p["routekmend"], 0);
+    v.cemt = Str(p["cemt"]);
+    v.euris = Str(p["bron"]) == "EuRIS" || v.id >= EURIS_ID0;
+    v.zonder_objecten = p["zonder_objecten"].IsBool() && p["zonder_objecten"].AsBool();
     if (Str(g["type"]) == "LineString") {
       v.lijn = Lijn(g["coordinates"]);
     } else {
@@ -310,10 +322,11 @@ bool Netwerk::Laad(const wxString& map, wxString* fout) {
   }, fout);
   if (!ok) return false;
 
-  ok = Features(map, "vaarwegjunctie", [&](wxJSONValue& p, wxJSONValue& g) {
+  ok = Alle("vaarwegjunctie", [&](wxJSONValue& p, wxJSONValue& g) {
     m_knoop[Id(p["id"])] = Punt2(g["coordinates"]);
   }, fout);
   if (!ok) return false;
+  if (!extra.IsEmpty()) SluitGrenzenAan();
 
   auto kunstwerk = [&](wxJSONValue& p, wxJSONValue& g) {
     Kunstwerk k;
@@ -331,18 +344,18 @@ bool Netwerk::Laad(const wxString& map, wxString* fout) {
     k.xy = XY(g);
     return k;
   };
-  ok = Features(map, "brug", [&](wxJSONValue& p, wxJSONValue& g) {
+  ok = Alle("brug", [&](wxJSONValue& p, wxJSONValue& g) {
     Kunstwerk k = kunstwerk(p, g);
     if (m_vak.count(k.vak)) m_bruggen[k.vak][k.id] = k;
   }, fout);
   if (!ok) return false;
-  ok = Features(map, "sluis", [&](wxJSONValue& p, wxJSONValue& g) {
+  ok = Alle("sluis", [&](wxJSONValue& p, wxJSONValue& g) {
     Kunstwerk k = kunstwerk(p, g);
     if (m_vak.count(k.vak)) m_sluizen[k.vak][k.id] = k;
   }, fout);
   if (!ok) return false;
 
-  ok = Features(map, "opening", [&](wxJSONValue& p, wxJSONValue& g) {
+  ok = Alle("opening", [&](wxJSONValue& p, wxJSONValue& g) {
     Opening o;
     o.id = Id(p["id"]);
     o.parent = Id(p["parentid"]);
@@ -359,7 +372,7 @@ bool Netwerk::Laad(const wxString& map, wxString* fout) {
   }, fout);
   if (!ok) return false;
 
-  ok = Features(map, "sluiskolk", [&](wxJSONValue& p, wxJSONValue&) {
+  ok = Alle("sluiskolk", [&](wxJSONValue& p, wxJSONValue&) {
     Kolk k;
     k.id = Id(p["id"]);
     k.parent = Id(p["parentid"]);
@@ -373,7 +386,7 @@ bool Netwerk::Laad(const wxString& map, wxString* fout) {
   }, fout);
   if (!ok) return false;
 
-  ok = Features(map, "max_afmeting", [&](wxJSONValue& p, wxJSONValue&) {
+  ok = Alle("max_afmeting", [&](wxJSONValue& p, wxJSONValue&) {
     MaxAfmeting m;
     m.routeid = Id(p["routeid"]);
     m.kmb = Num(p["routekmbegin"], 0);
@@ -386,12 +399,12 @@ bool Netwerk::Laad(const wxString& map, wxString* fout) {
   }, fout);
   if (!ok) return false;
 
-  ok = Features(map, "vaarweg", [&](wxJSONValue& p, wxJSONValue&) {
+  ok = Alle("vaarweg", [&](wxJSONValue& p, wxJSONValue&) {
     m_vaarwegen[Id(p["id"])] = Str(p["name"]);
   }, fout);
   if (!ok) return false;
 
-  Features(map, "meldpunt", [&](wxJSONValue& p, wxJSONValue&) {
+  Alle("meldpunt", [&](wxJSONValue& p, wxJSONValue&) {
     wxString k = Str(p["vhfchannels"]);  // JSON-tekst, bijv. ["18","20"]
     wxJSONReader lezer;
     wxJSONValue lijst;
@@ -405,10 +418,10 @@ bool Netwerk::Laad(const wxString& map, wxString* fout) {
   }, nullptr);
 
   std::unordered_map<long, std::pair<wxString, wxString>> posten;
-  Features(map, "vts_centrale", [&](wxJSONValue& p, wxJSONValue&) {
+  Alle("vts_centrale", [&](wxJSONValue& p, wxJSONValue&) {
     posten[Id(p["id"])] = {Str(p["name"]), Str(p["telephonenumber"])};
   }, nullptr);
-  Features(map, "vts_sector", [&](wxJSONValue& p, wxJSONValue& g) {
+  Alle("vts_sector", [&](wxJSONValue& p, wxJSONValue& g) {
     Sectorvlak s;
     s.naam = Str(p["name"]);
     s.kanaal = Str(p["vhfchannel"]);
@@ -442,7 +455,7 @@ bool Netwerk::Laad(const wxString& map, wxString* fout) {
   // ISRS-codes (voor de scheepvaartberichten; optioneel)
   m_isrs_code.clear();
   m_code_vak.clear();
-  Features(map, "isrs", [&](wxJSONValue& p, wxJSONValue&) {
+  Alle("isrs", [&](wxJSONValue& p, wxJSONValue&) {
     wxString c = Str(p["code"]);
     if (!c.IsEmpty()) m_isrs_code[Id(p["id"])] = c;
   }, nullptr);
@@ -531,11 +544,6 @@ wxString Netwerk::Vaarwegnaam(long vak) const {
 // ---------------------------------------------------------------------------
 // Beoordeling per vak
 
-/// Een brug waarvan geen enkele doorvaartopening bekend is: hoogte en breedte
-/// onbekend. Vaak een gemeentelijke vaste brug; behandelen als rode vlag.
-static bool OnbekendeBrug(const Punt& p) {
-  return p.soort == Punt::BRUG && p.status == Punt::ONBEKEND && p.object && p.openingen.empty();
-}
 
 void Netwerk::Beoordeel(const Vak& v, const Schip& s, bool* ok, std::vector<Punt>* punten) const {
   *ok = true;
@@ -909,7 +917,7 @@ std::vector<Gevonden> Netwerk::Routes(const LL& van, const LL& naar, const Schip
     int open = 0, onbekend = 0;
     for (const auto& p : o.second) {
       if (p.status == Punt::MOET_OPEN) open++;
-      if (OnbekendeBrug(p)) onbekend++;
+      if (HoogteOnzeker(p)) onbekend++;
     }
     // elke brug die open moet telt als 1 km extra: een vrije doorvaart wint;
     // een brug waar niets van bekend is als 25 km: liever niet als het anders kan
@@ -1603,7 +1611,7 @@ Reis Netwerk::Plan(const LL& van, const LL& naar, const Schip& s, const std::vec
           if (p.hoogte >= 0 && p.hoogte < s.Laagst() + s.marge_hoogte)
             d = "doorvaarthoogte " + G(p.hoogte) + " m, nodig " + G(s.Laagst() + s.marge_hoogte) +
                 " m";
-          if (p.breedte >= 0 && p.breedte < s.breedte + s.marge_breedte)
+          if (p.breedte > 0 && p.breedte < s.breedte + s.marge_breedte)
             d += (d.IsEmpty() ? "" : ", ") + wxString("breedte ") + G(p.breedte) + " m, nodig " +
                  G(s.breedte + s.marge_breedte) + " m";
           o.melding = d.IsEmpty() ? wxString("geen passende doorvaartopening") : d;
@@ -1626,13 +1634,23 @@ Reis Netwerk::Plan(const LL& van, const LL& naar, const Schip& s, const std::vec
       } else if (p.status == Punt::KRAP) {
         o.laag = 2;
         o.melding = "krap: " + G(p.hoogte) + " m bij " + G(s.Laagst()) + " m hoogte";
-      } else if (OnbekendeBrug(p)) {
+      } else if (HoogteOnzeker(p)) {
         // geen enkele opening bekend: kan een lage vaste brug zijn (Koepoortsbrug Leiden)
         o.laag = 1;
         o.melding = U("doorvaarthoogte onbekend · geen gegevens over deze brug, vooraf navragen");
       } else if (p.status == Punt::ONBEKEND && p.soort == Punt::BRUG) {
         o.laag = 2;
-        o.melding = "doorvaarthoogte onbekend";
+        wxString k = Spitsklasse(p.vak);
+        o.melding = k.IsEmpty() ? wxString("doorvaarthoogte onbekend")
+                                : U("doorvaarthoogte onbekend · vaarweg klasse ") + k +
+                                      U(" (spitsmaat): meestal 3,50 m of meer");
+      }
+      // buitenland: beweegbare brug zonder bekende bedieningstijden (sluizen niet:
+      // die worden overdag vrijwel altijd bediend, en het zijn er honderden)
+      if (p.status == Punt::MOET_OPEN && p.soort == Punt::BRUG && p.object &&
+          p.object->id >= EURIS_ID0 && !p.object->bediening && o.laag == 0) {
+        o.laag = 2;
+        o.melding = U("bedieningstijden onbekend · vooraf navragen");
       }
       ObjectKaart(p, &o);
       if (p.status == Punt::MOET_OPEN || p.soort == Punt::SLUIS) Bediening(p, start, eind, s, &o);
@@ -1640,6 +1658,30 @@ Reis Netwerk::Plan(const LL& van, const LL& naar, const Schip& s, const std::vec
       r.objecten.push_back(o);
     }
     if (meer) r.redenen.Add(wxString::Format("en nog %d andere", meer));
+    // stukken waar EuRIS geen bruggen of sluizen kent (bijv. Wallonië): per stuk één melding
+    {
+      double km_stuk = 0;
+      for (size_t i = 0; i < g.vakken.size(); i++) {
+        auto v = m_vak.find(g.vakken[i]);
+        if (v == m_vak.end() || !v->second.zonder_objecten) continue;
+        bool begin = i == 0 || !m_vak.count(g.vakken[i - 1]) || !m_vak.at(g.vakken[i - 1]).zonder_objecten;
+        if (!begin) continue;
+        km_stuk = 0;
+        for (size_t k = i; k < g.vakken.size() && m_vak.count(g.vakken[k]) &&
+                           m_vak.at(g.vakken[k]).zonder_objecten; k++)
+          km_stuk += m_vak.at(g.vakken[k]).km;
+        const LL& p0 = v->second.lijn.front();
+        Object o;
+        o.soort = "traject";
+        o.status = "onbekend";
+        o.naam = Vaarwegnaam(v->first);
+        o.lat = p0.lat;
+        o.lon = p0.lon;
+        o.laag = 1;
+        o.melding = wxString::Format(U("geen gegevens over bruggen en sluizen op dit stuk (%.0f km) · vooraf navragen"), km_stuk);
+        r.objecten.push_back(o);
+      }
+    }
     // objecten op dezelfde (vereenvoudigde) lijn projecteren als de scheepspositie
     for (auto& o : r.objecten) {
       double d = 0, k = r.KmLangsRoute(o.lat, o.lon, &d);
@@ -1938,4 +1980,93 @@ void Netwerk::NtsTrajecten(Route* r, const Schip& s, const wxDateTime& eerste,
   if (toegevoegd)
     std::stable_sort(r->objecten.begin(), r->objecten.end(),
                      [](const Object& a, const Object& b) { return a.km < b.km; });
+}
+
+// ---------------------------------------------------------------------------
+// Grens: het EuRIS-net (buitenland) aan het Nederlandse net knopen. Een los
+// eind aan de ene kant wordt verbonden met het dichtstbijzijnde knooppunt aan
+// de andere kant, als dat binnen 2 km ligt.
+
+void Netwerk::SluitGrenzenAan() {
+  std::map<long, int> graad;
+  for (const auto& kv : m_adj) graad[kv.first] = (int)kv.second.size();
+  std::vector<long> nl, eu;
+  for (const auto& kv : m_knoop) (kv.first >= EURIS_ID0 ? eu : nl).push_back(kv.first);
+  if (nl.empty() || eu.empty()) return;
+  // grof raster om snel te zoeken
+  auto cel = [](const LL& p) { return std::make_pair((int)std::floor(p.lon * 30), (int)std::floor(p.lat * 45)); };
+  std::map<std::pair<int, int>, std::vector<long>> r_nl, r_eu;
+  for (long k : nl) r_nl[cel(m_knoop[k])].push_back(k);
+  for (long k : eu) r_eu[cel(m_knoop[k])].push_back(k);
+  long volgende = EURIS_ID0 + 99000000L;  // ids voor de aansluitingen
+  std::set<std::pair<long, long>> gemaakt;
+  auto zoek = [&](const LL& p, const std::map<std::pair<int, int>, std::vector<long>>& r, double max_km,
+                  bool alleen_los) {
+    auto c = cel(p);
+    long beste = 0;
+    double d_beste = max_km;
+    for (int dx = -1; dx <= 1; dx++)
+      for (int dy = -1; dy <= 1; dy++) {
+        auto it = r.find({c.first + dx, c.second + dy});
+        if (it == r.end()) continue;
+        for (long k : it->second) {
+          if (alleen_los && graad[k] > 1) continue;
+          double d = Haversine(p, m_knoop[k]);
+          if (d < d_beste) {
+            d_beste = d;
+            beste = k;
+          }
+        }
+      }
+    return beste;
+  };
+  auto verbind = [&](long a, long b) {
+    if (!a || !b || gemaakt.count({std::min(a, b), std::max(a, b)})) return;
+    gemaakt.insert({std::min(a, b), std::max(a, b)});
+    Vak v;
+    v.id = volgende++;
+    v.start = a;
+    v.eind = b;
+    v.routeid = v.id;
+    v.euris = true;
+    v.lijn = {m_knoop[a], m_knoop[b]};
+    v.km = Haversine(v.lijn[0], v.lijn[1]);
+    v.kme = v.km;
+    m_adj[a].push_back({b, v.id});
+    m_adj[b].push_back({a, v.id});
+    m_vak[v.id] = std::move(v);
+    graad[a]++;
+    graad[b]++;
+    m_grens++;
+  };
+  // los eind in het buitenland: eerst een los Nederlands eind zoeken, anders een knooppunt
+  for (long k : eu) {
+    if (graad[k] != 1) continue;
+    long n = zoek(m_knoop[k], r_nl, 2.0, true);
+    if (!n) n = zoek(m_knoop[k], r_nl, 0.5, false);
+    verbind(k, n);
+  }
+  // en andersom: een los Nederlands eind vlak bij het buitenlandse net
+  for (long k : nl) {
+    if (graad[k] != 1) continue;
+    long e = zoek(m_knoop[k], r_eu, 2.0, true);
+    if (!e) e = zoek(m_knoop[k], r_eu, 0.5, false);
+    verbind(k, e);
+  }
+}
+
+bool Netwerk::HoogteOnzeker(const Punt& p) const {
+  if (p.soort != Punt::BRUG || p.status != Punt::ONBEKEND || !p.object) return false;
+  if (p.openingen.empty()) return true;  // niets bekend (bijv. Koepoortsbrug Leiden)
+  // buitenland: hoogte onbekend; op een vaarweg van spitsmaat is dat meestal goed
+  auto v = m_vak.find(p.vak);
+  return v != m_vak.end() && v->second.euris && Spitsklasse(p.vak).IsEmpty();
+}
+
+wxString Netwerk::Spitsklasse(long vak) const {
+  auto v = m_vak.find(vak);
+  if (v == m_vak.end()) return wxString();
+  wxString k = v->second.cemt.Upper();
+  if (k.IsEmpty() || k == "0" || k.StartsWith("RA") || k == "NULL") return wxString();
+  return v->second.cemt;
 }

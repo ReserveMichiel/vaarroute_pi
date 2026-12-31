@@ -57,6 +57,7 @@ public:
   int GekozenSector() const { return m_gekozen_sector; }
   void ZetGegevensStatus(const wxString& tekst, bool bezig);
   void ZetBerichtenStatus(const wxString& tekst, bool bezig);
+  void ZetBuitenlandStatus(const wxString& tekst, bool bezig);
 
   // plannen
   /// soort 0 = start, 1 = via, 2 = eind (rechts klikken of kiezen op de kaart).
@@ -137,7 +138,7 @@ private:
   // voet
   wxStaticText *m_schip_label = nullptr, *m_gegevens_status = nullptr;
   bool m_gegevens_bezig = false, m_berichten_bezig = false;
-  wxString m_gegevens_tekst, m_berichten_tekst;
+  wxString m_gegevens_tekst, m_berichten_tekst, m_buitenland_tekst;
   ui::Tekst* m_data_status = nullptr;
   ui::Tekst* m_afgevallen = nullptr;
   void ToonDataStatus();

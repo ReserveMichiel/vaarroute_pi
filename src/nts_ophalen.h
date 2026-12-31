@@ -12,6 +12,8 @@
 
 /// Eén POST-verzoek (blokkerend, voor een achtergronddraad). Windows: WinHTTP.
 bool NtsPost(const wxString& url, const std::string& body, std::string* antwoord, wxString* fout);
+/// Eén GET-verzoek (blokkerend; volgt doorverwijzingen, bijv. van GitHub).
+bool HttpGet(const wxString& url, std::string* antwoord, wxString* fout);
 
 /// Haalt de berichten voor vandaag-1 tot +120 dagen op, pagina voor pagina,
 /// in een eigen draad, en bewaart ze als pagina.N.xml in de map.

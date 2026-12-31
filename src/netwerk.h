@@ -61,7 +61,13 @@ struct Vak {
   long id = 0, fairway = 0, start = 0, eind = 0, routeid = 0;
   double kmb = 0, kme = 0, km = 0;
   std::vector<LL> lijn;
+  wxString cemt;       // CEMT-klasse (alleen uit EuRIS)
+  bool euris = false;  // buitenland, uit EuRIS
+  bool zonder_objecten = false;  // EuRIS kent hier geen bruggen of sluizen (bijv. Wallonië)
 };
+
+/// Ids van EuRIS-objecten liggen hierboven (zie tools/euris_omzetten.py).
+const long EURIS_ID0 = 1500000000L;
 
 struct Opening {
   long id = 0, parent = 0, vak = 0, isrs = 0;
@@ -121,7 +127,9 @@ struct Gevonden {
 class Netwerk {
 public:
   /// Lees alles uit de map met FIS-bestanden. Geeft false bij een fout.
-  bool Laad(const wxString& map, wxString* fout);
+  /// Vaarweggegevens inlezen; 'extra' is een tweede map (EuRIS: België, Duitsland,
+  /// Frankrijk) die aan de grens op het eerste net wordt aangesloten.
+  bool Laad(const wxString& map, wxString* fout, const wxString& extra = wxString());
   bool Geladen() const { return !m_vak.empty(); }
   size_t AantalVakken() const { return m_vak.size(); }
   size_t AantalRegimes() const { return m_regimes.size(); }
@@ -137,6 +145,8 @@ public:
                                const wxDateTime* laatste = nullptr) const;
 
   /// Scheepvaartberichten die bij het plannen worden meegenomen (of geen).
+  /// Hoeveel grensaansluitingen er tussen de twee netten zijn gemaakt.
+  int Grensaansluitingen() const { return m_grens; }
   void ZetBerichten(const NtsBerichten* nts) { m_nts = nts; }
   /// ISRS-code van een object (id uit FIS), of leeg.
   wxString IsrsCode(long isrs) const;
@@ -218,6 +228,13 @@ private:
     long isrs;
   };
   std::multimap<wxString, CodeVak> m_code_vak;
+  int m_grens = 0;
+  /// Brug waarvan we de hoogte niet weten en die ook niet op een vaarweg van
+  /// spitsmaat of groter ligt: rode vlag.
+  bool HoogteOnzeker(const Punt& p) const;
+  /// CEMT-klasse van het vak, als die minstens spitsmaat (klasse I) is; anders leeg.
+  wxString Spitsklasse(long vak) const;
+  void SluitGrenzenAan();
   const NtsBerichten* m_nts = nullptr;
 };
 

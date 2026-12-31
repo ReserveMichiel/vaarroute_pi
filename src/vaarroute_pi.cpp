@@ -200,10 +200,33 @@ int VaarroutePi::Init() {
   nf.AppendDir("nts");
   m_nts_ophalen.reset(new NtsOphalen(nf.GetPath()));
   m_nts_ophalen->wacht = [this] { return m_gegevens && m_gegevens->Bezig(); };
+  // buitenland: wekelijks omgezet door GitHub (tools/euris_omzetten.py)
+  {
+    wxFileConfig* c = GetOCPNConfigObject();
+    if (c) {
+      c->SetPath("/PlugIns/Vaarroute");
+      c->Read("Buitenland", &m_buitenland, true);
+    }
+    wxFileName ef(prive, "");
+    ef.AppendDir("plugins");
+    ef.AppendDir("vaarroute_pi");
+    ef.AppendDir("euris");
+    m_euris.reset(new EurisOphalen(
+        ef.GetPath(), "https://github.com/ReserveMichiel/vaarroute_pi/releases/download/euris-data/euris.zip"));
+    m_euris->wacht = [this] {
+      return (m_gegevens && m_gegevens->Bezig()) || (m_nts_ophalen && m_nts_ophalen->Bezig()) ||
+             m_laad_bezig;
+    };
+    m_euris->melding = [this](const wxString& tekst, bool klaar, bool vernieuwd) {
+      if (klaar && vernieuwd) LaadNetwerk();
+      if (m_paneel) m_paneel->ZetBuitenlandStatus(klaar ? (vernieuwd ? BuitenlandStatus() : tekst) : tekst, !klaar);
+    };
+  }
   m_nts_ophalen->melding = [this](const wxString& tekst, bool klaar, bool vernieuwd) {
     if (!m_paneel) return;
     if (klaar && vernieuwd) {
       LeesBerichten();
+  if (m_paneel) m_paneel->ZetBuitenlandStatus(BuitenlandStatus(), false);
     } else if (klaar) {
       m_paneel->ZetBerichtenStatus(tekst + (m_berichten ? U(" · ") + BerichtenStatus() : wxString()), false);
     } else {
@@ -231,6 +254,7 @@ int VaarroutePi::Init() {
     if (m_gegevens) m_gegevens->Controleer(false);
     if (m_lvbhb) m_lvbhb->Controleer(false);
     if (m_nts_ophalen) m_nts_ophalen->Controleer(false);
+    if (m_euris && m_buitenland) m_euris->Controleer(false);
   }, m_start_timer.GetId());
   m_start_timer.StartOnce(15000);
 
@@ -250,6 +274,10 @@ bool VaarroutePi::DeInit() {
   if (m_nts_ophalen) {
     m_nts_ophalen->melding = nullptr;
     m_nts_ophalen->Stop();
+  }
+  if (m_euris) {
+    m_euris->melding = nullptr;
+    m_euris->Stop();
   }
   if (m_laad.joinable()) m_laad.join();
   if (m_nts_lees.joinable()) m_nts_lees.join();
@@ -339,6 +367,27 @@ void VaarroutePi::SpringNaar(double lat, double lon, int object_index) {
 void VaarroutePi::GegevensBijwerken() {
   if (m_gegevens && !m_gegevens->Bezig()) m_gegevens->Controleer(true);
   if (m_nts_ophalen) m_nts_ophalen->Controleer(true);  // wacht zelf tot de vaarweggegevens klaar zijn
+  if (m_euris && m_buitenland) m_euris->Controleer(true);
+}
+
+void VaarroutePi::ZetBuitenland(bool aan) {
+  if (aan == m_buitenland) return;
+  m_buitenland = aan;
+  wxFileConfig* c = GetOCPNConfigObject();
+  if (c) {
+    c->SetPath("/PlugIns/Vaarroute");
+    c->Write("Buitenland", m_buitenland);
+  }
+  if (aan && m_euris && !m_euris->Aanwezig()) m_euris->Controleer(true);  // daarna opnieuw inlezen
+  LaadNetwerk();
+  if (m_paneel) m_paneel->ZetBuitenlandStatus(BuitenlandStatus(), false);
+}
+
+wxString VaarroutePi::BuitenlandStatus() const {
+  if (!m_buitenland || !m_euris) return wxString();
+  if (!m_euris->Aanwezig()) return U("Buitenland (EuRIS): nog niet opgehaald");
+  wxDateTime t = m_euris->Bron();
+  return U("België, Duitsland, Frankrijk (EuRIS)") + (t.IsValid() ? U(" van ") + Datum(t) : wxString());
 }
 
 wxString VaarroutePi::BerichtenStatus() const {
@@ -382,10 +431,11 @@ void VaarroutePi::LaadNetwerk() {
   m_laad_bezig = true;
   if (m_paneel) m_paneel->ZetNetwerkStatus(U("Vaarwegnet inlezen…"));
   wxString map = m_gegevens->Map();
-  m_laad = std::thread([this, map] {
+  wxString extra = m_buitenland && m_euris && m_euris->Aanwezig() ? m_euris->Map() : wxString();
+  m_laad = std::thread([this, map, extra] {
     auto n = new Netwerk;
     wxString fout;
-    bool ok = n->Laad(map, &fout);
+    bool ok = n->Laad(map, &fout, extra);
     CallAfter([this, n, ok, fout] {
       m_laad_bezig = false;
       if (ok) {

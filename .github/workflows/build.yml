@@ -25,6 +25,8 @@ jobs:
           xvfb-run -a tests/test_afsluiten
           xvfb-run -a tests/test_planner
           tests/test_nts
+          tests/test_euris
+          python3 tools/test_euris_omzetten.py
 
   windows:
     runs-on: windows-2022

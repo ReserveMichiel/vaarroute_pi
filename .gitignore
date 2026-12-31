@@ -6,3 +6,4 @@ opencpn-libs/
 tests/test_afsluiten
 tests/test_planner
 tests/test_nts
+tests/test_euris

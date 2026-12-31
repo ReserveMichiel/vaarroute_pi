@@ -25,7 +25,7 @@ enum {
   ID_NAAR_BEWAAR, ID_VIA_PLUS, ID_KIES_STOP, ID_WIS, ID_START,
   // menu's
   ID_M_FILTER, ID_M_LAAD, ID_M_GPX, ID_M_BIJWERKEN, ID_M_PLEKKEN, ID_M_REIZEN, ID_M_VIA_PLEK,
-  ID_M_VIA_KAART, ID_M_VIA_VAARWEG, ID_M_REIS_BEHEER, ID_M_LVBHB, ID_M_LVBHB_BIJWERKEN,
+  ID_M_VIA_KAART, ID_M_VIA_VAARWEG, ID_M_REIS_BEHEER, ID_M_LVBHB, ID_M_LVBHB_BIJWERKEN, ID_M_BUITENLAND,
   ID_M_REIS0  // ID_M_REIS0 + i: reis i
 };
 
@@ -677,14 +677,22 @@ void RoutePaneel::ZetBerichtenStatus(const wxString& tekst, bool bezig) {
   ToonDataStatus();
 }
 
+void RoutePaneel::ZetBuitenlandStatus(const wxString& tekst, bool) {
+  m_buitenland_tekst = tekst;
+  ToonDataStatus();
+}
+
 // Onder de routes: hoe actueel de gegevens zijn (en wat er bezig is).
 void RoutePaneel::ToonDataStatus() {
   wxString t = m_gegevens_tekst;
   if (!m_berichten_tekst.IsEmpty()) t += (t.IsEmpty() ? "" : "\n") + m_berichten_tekst;
+  if (!m_buitenland_tekst.IsEmpty()) t += (t.IsEmpty() ? "" : "\n") + m_buitenland_tekst;
   if (m_data_status) {
     m_data_status->Zet(t);
     m_data_status->SetToolTip(U("Bronnen: Rijkswaterstaat vaarweggegevens (CC0) en "
                                 "scheepvaartberichten (vaarweginformatie.nl).\n"
+                                "Buitenland: API/Service Fairways, RIS Index en Bridges incorporated "
+                                "from EuRIS (eurisportal.eu).\n"
                                 "Bijwerken via ⋯ › Gegevens bijwerken."));
     if (m_plandeel) {
       m_plandeel->Layout();
@@ -715,6 +723,8 @@ void RoutePaneel::OnMeer(wxCommandEvent& e) {
   m.Append(ID_M_REIZEN, U("Opgeslagen reizen beheren…"));
   m.Append(ID_M_PLEKKEN, U("Plaatsen beheren…"));
   m.AppendCheckItem(ID_M_LVBHB, U("Toon LVBHB-plaatsen"))->Check(m_plugin->LvbhbOpKaart());
+  m.AppendCheckItem(ID_M_BUITENLAND, U("Ook België, Duitsland en Frankrijk (EuRIS)"))
+      ->Check(m_plugin->Buitenland());
   m.AppendSeparator();
   m.Append(ID_M_LAAD, U("Reis laden uit bestand…"));
   m.Append(ID_M_GPX, U("Route exporteren als GPX…"))->Enable(m_reis != nullptr);
@@ -736,6 +746,7 @@ void RoutePaneel::OnMeer(wxCommandEvent& e) {
       WerkKaartVinkjesBij();
       break;
     case ID_M_LVBHB_BIJWERKEN: m_plugin->LvbhbBijwerken(); break;
+    case ID_M_BUITENLAND: m_plugin->ZetBuitenland(!m_plugin->Buitenland()); break;
     case ID_M_LAAD: {
       wxFileDialog dlg(this, "Reis laden", "", "", "Reisbestanden (*.json)|*.json",
                        wxFD_OPEN | wxFD_FILE_MUST_EXIST);

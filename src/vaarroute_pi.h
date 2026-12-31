@@ -17,6 +17,7 @@
 #include "lvbhb.h"
 #include "nts.h"
 #include "nts_ophalen.h"
+#include "euris.h"
 
 class RoutePaneel;
 class Gegevens;
@@ -82,6 +83,9 @@ public:
   Lvbhb* LvbhbLigplekken() { return m_lvbhb.get(); }
   bool LvbhbOpKaart() const { return m_lvbhb && m_lvbhb->OpKaart(); }
   void ZetLvbhbOpKaart(bool aan);
+  /// Ook België, Duitsland en Frankrijk (EuRIS) in het vaarwegnet.
+  bool Buitenland() const { return m_buitenland; }
+  void ZetBuitenland(bool aan);
   bool PlaatsenOpKaart() const { return m_plekken && m_plekken->OpKaart(); }
   void ZetPlaatsenOpKaart(bool aan);
   void LvbhbBijwerken();
@@ -144,6 +148,9 @@ private:
   std::unique_ptr<Reizen> m_reizen;
   std::unique_ptr<Lvbhb> m_lvbhb;
   std::unique_ptr<NtsOphalen> m_nts_ophalen;
+  std::unique_ptr<EurisOphalen> m_euris;
+  bool m_buitenland = true;
+  wxString BuitenlandStatus() const;
   std::unique_ptr<NtsBerichten> m_berichten;
   std::thread m_nts_lees;
   bool m_nts_lees_bezig = false;

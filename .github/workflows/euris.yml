@@ -1,0 +1,39 @@
+# Wekelijks de vaarweggegevens van België, Duitsland en Frankrijk uit EuRIS
+# omzetten (tools/euris_omzetten.py) en als euris.zip publiceren bij de
+# release 'euris-data'. De plugin haalt die zip op.
+# Bron: API/Service Fairways, RIS Index en Bridges incorporated from EuRIS (eurisportal.eu).
+name: EuRIS-gegevens
+
+on:
+  schedule:
+    - cron: "17 3 * * 1"   # maandag 03:17 UTC
+  workflow_dispatch:
+  push:
+    branches: [euris]
+    paths:
+      - tools/euris_omzetten.py
+      - tools/test_euris_omzetten.py
+      - .github/workflows/euris.yml
+
+permissions:
+  contents: write
+
+jobs:
+  omzetten:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test van het omzetscript
+        run: python3 tools/test_euris_omzetten.py
+      - name: Ophalen en omzetten
+        run: python3 tools/euris_omzetten.py uit
+      - name: Inpakken
+        run: cd uit && zip -9 ../euris.zip *.json bron.txt && ls -la ../euris.zip
+      - name: Publiceren
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view euris-data >/dev/null 2>&1 || \
+            gh release create euris-data --prerelease --title "EuRIS-gegevens (België, Duitsland, Frankrijk)" \
+              --notes "Wekelijks omgezet uit EuRIS voor de vaarroute-plugin. API/Service Fairways, RIS Index en Bridges incorporated from EuRIS (eurisportal.eu)."
+          gh release upload euris-data euris.zip --clobber
