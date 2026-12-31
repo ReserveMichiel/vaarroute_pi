@@ -78,10 +78,13 @@ def ris_index(filter_):
     """Alle RIS-index-objecten voor een OData-filter (100 per pagina)."""
     uit, skip = [], 0
     while True:
-        q = urllib.parse.urlencode({"$filter": filter_, "$skip": skip, "$count": "true"}, safe="$'(),")
+        # vaste volgorde, anders schuiven pagina's en missen we objecten
+        q = urllib.parse.urlencode({"$filter": filter_, "$orderby": "isrs", "$skip": skip, "$count": "true"},
+                                   safe="$'(),")
         d = haal(f"{BASIS}/visuris/api/RisIndices_v2/GetRISIndexObjectsAllFields?{q}")
         items = d.get("items") or []
-        uit += items
+        gezien = {x["isrs"] for x in uit}
+        uit += [x for x in items if x["isrs"] not in gezien]
         skip += len(items)
         if not items or skip >= (d.get("count") or 0):
             return uit
